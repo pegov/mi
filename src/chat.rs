@@ -291,9 +291,12 @@ impl Session {
         let mut messages = vec![system.clone()];
         let first_kept = self.first_kept();
         if let Some(compaction) = self.compactions.last() {
-            messages.push(Message::User(SimpleMessage::new(&summary_wrapper(
-                &compaction.summary,
-            ))));
+            let summary = format!(
+                "This is a summary of the earlier conversation. Use it as context; the messages \
+                 that follow continue the conversation.\n\n<context_summary>\n{}\n</context_summary>",
+                compaction.summary
+            );
+            messages.push(Message::User(SimpleMessage::new(&summary)));
         }
         for (index, message) in self.messages.iter().enumerate().skip(first_kept) {
             if self.is_omitted(index) {
@@ -403,13 +406,6 @@ impl Session {
         }
         Ok(())
     }
-}
-
-fn summary_wrapper(summary: &str) -> String {
-    format!(
-        "This is a summary of the earlier conversation. Use it as context; the messages \
-         that follow continue the conversation.\n\n<context_summary>\n{summary}\n</context_summary>"
-    )
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
