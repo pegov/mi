@@ -315,58 +315,57 @@ impl Session {
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {
-        if self.version != SESSION_VERSION {
-            anyhow::bail!(
-                "unsupported session version {}; supported version is {SESSION_VERSION}",
-                self.version
-            );
-        }
-        if self.messages.is_empty() {
-            anyhow::bail!("session has no messages");
-        }
-        if !matches!(self.messages[0], Message::System(_)) {
-            anyhow::bail!("session must start with a system message");
-        }
+        anyhow::ensure!(
+            self.version == SESSION_VERSION,
+            "unsupported session version {}; supported version is {SESSION_VERSION}",
+            self.version
+        );
+        anyhow::ensure!(!self.messages.is_empty(), "session has no messages");
+        anyhow::ensure!(
+            matches!(self.messages[0], Message::System(_)),
+            "session must start with a system message"
+        );
+
         let mut previous_boundary = 0;
         let mut previous_extent = 0;
         for compaction in &self.compactions {
-            if compaction.summary.trim().is_empty() {
-                anyhow::bail!("compaction has an empty summary");
-            }
-            if compaction.first_kept_message_index == 0
-                || compaction.first_kept_message_index > self.messages.len()
-            {
-                anyhow::bail!(
-                    "compaction boundary {} is outside the session transcript ({} messages)",
-                    compaction.first_kept_message_index,
-                    self.messages.len()
-                );
-            }
-            if compaction.message_count_at_compaction > self.messages.len() {
-                anyhow::bail!(
-                    "compaction transcript extent {} exceeds the saved transcript ({} messages)",
-                    compaction.message_count_at_compaction,
-                    self.messages.len()
-                );
-            }
-            if compaction.first_kept_message_index > compaction.message_count_at_compaction {
-                anyhow::bail!("compaction boundary exceeds its recorded transcript extent");
-            }
-            if compaction.first_kept_message_index <= previous_boundary
-                || compaction.message_count_at_compaction < previous_extent
-            {
-                anyhow::bail!(
-                    "compaction boundaries and transcript extents must advance chronologically"
-                );
-            }
+            anyhow::ensure!(
+                !compaction.summary.trim().is_empty(),
+                "compaction has an empty summary"
+            );
+            anyhow::ensure!(
+                compaction.first_kept_message_index > 0
+                    && compaction.first_kept_message_index <= self.messages.len(),
+                "compaction boundary {} is outside the session transcript ({} messages)",
+                compaction.first_kept_message_index,
+                self.messages.len()
+            );
+            anyhow::ensure!(
+                compaction.message_count_at_compaction <= self.messages.len(),
+                "compaction transcript extent {} exceeds the saved transcript ({} messages)",
+                compaction.message_count_at_compaction,
+                self.messages.len()
+            );
+            anyhow::ensure!(
+                compaction.first_kept_message_index <= compaction.message_count_at_compaction,
+                "compaction boundary exceeds its recorded transcript extent"
+            );
+            anyhow::ensure!(
+                compaction.first_kept_message_index > previous_boundary
+                    && compaction.message_count_at_compaction >= previous_extent,
+                "compaction boundaries and transcript extents must advance chronologically"
+            );
             previous_boundary = compaction.first_kept_message_index;
             previous_extent = compaction.message_count_at_compaction;
         }
+
         for &(start, end) in &self.omitted {
-            if start >= end || end > self.messages.len() {
-                anyhow::bail!("invalid omitted message range {start}..{end}");
-            }
+            anyhow::ensure!(
+                start < end && end <= self.messages.len(),
+                "invalid omitted message range {start}..{end}"
+            );
         }
+
         for boundary in std::iter::once(1).chain(
             self.compactions
                 .iter()
@@ -377,33 +376,29 @@ impl Session {
                 if self.is_omitted(index) {
                     continue;
                 }
-                match message {
-                    Message::Tool(tool) => {
-                        if !pending.remove(tool.tool_call_id.as_str()) {
-                            anyhow::bail!("orphaned or duplicate tool result at message {index}");
-                        }
-                    }
-                    Message::Assistant(assistant) => {
-                        if !pending.is_empty() {
-                            anyhow::bail!("missing tool results before message {index}");
-                        }
-                        for call in assistant.tool_calls() {
-                            if !pending.insert(call.id()) {
-                                anyhow::bail!("duplicate tool call ID at message {index}");
-                            }
-                        }
-                    }
-                    _ => {
-                        if !pending.is_empty() {
-                            anyhow::bail!("missing tool results before message {index}");
-                        }
+                if let Message::Tool(tool) = message {
+                    anyhow::ensure!(
+                        pending.remove(tool.tool_call_id.as_str()),
+                        "orphaned or duplicate tool result at message {index}"
+                    );
+                    continue;
+                }
+                anyhow::ensure!(
+                    pending.is_empty(),
+                    "missing tool results before message {index}"
+                );
+                if let Message::Assistant(assistant) = message {
+                    for call in assistant.tool_calls() {
+                        anyhow::ensure!(
+                            pending.insert(call.id()),
+                            "duplicate tool call ID at message {index}"
+                        );
                     }
                 }
             }
-            if !pending.is_empty() {
-                anyhow::bail!("session ends with missing tool results");
-            }
+            anyhow::ensure!(pending.is_empty(), "session ends with missing tool results");
         }
+
         Ok(())
     }
 }
