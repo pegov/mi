@@ -372,7 +372,7 @@ impl Session {
                 .iter()
                 .map(|compaction| compaction.first_kept_message_index),
         ) {
-            let mut pending = std::collections::BTreeSet::new();
+            let mut pending = BTreeSet::new();
             for (index, message) in self.messages.iter().enumerate().skip(boundary) {
                 if self.is_omitted(index) {
                     continue;
@@ -417,9 +417,9 @@ pub struct Compaction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<responses::Usage>,
     #[serde(default)]
-    pub read_files: std::collections::BTreeSet<String>,
+    pub read_files: BTreeSet<String>,
     #[serde(default)]
-    pub modified_files: std::collections::BTreeSet<String>,
+    pub modified_files: BTreeSet<String>,
     pub timestamp: u64,
 }
 
