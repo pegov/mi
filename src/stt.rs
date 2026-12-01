@@ -4,7 +4,7 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{DefaultBodyLimit, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     routing::post,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -119,43 +119,26 @@ async fn transcribe(
         return Err((StatusCode::FORBIDDEN, "cross-site uploads are not allowed"));
     }
 
-    let content_type = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    let media_type = content_type.split(';').next().unwrap_or_default().trim();
-
-    let decoded;
-    let (audio, mut format) = if media_type.eq_ignore_ascii_case("application/json") {
-        let AudioUpload { input_audio } = serde_json::from_slice(&body).map_err(|_| {
-            (
-                StatusCode::BAD_REQUEST,
-                "expected input_audio with data and format",
-            )
-        })?;
-        let format = input_audio.format.to_ascii_lowercase();
-        if !matches!(format.as_str(), "wav" | "mp3" | "m4a" | "flac" | "webm") {
-            return Err((
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "expected WAV, MP3, M4A, FLAC, or WebM audio",
-            ));
-        }
-        decoded = STANDARD.decode(input_audio.data).map_err(|_| {
-            (
-                StatusCode::BAD_REQUEST,
-                "input_audio.data must be base64 audio",
-            )
-        })?;
-        (decoded.as_slice(), format)
-    } else if media_type.eq_ignore_ascii_case("multipart/form-data") {
-        let (audio, format) = audio_upload(content_type, &body)?;
-        (audio, format.to_owned())
-    } else {
+    let AudioUpload { input_audio } = serde_json::from_slice(&body).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            "expected input_audio with data and format",
+        )
+    })?;
+    let mut format = input_audio.format.to_ascii_lowercase();
+    if !matches!(format.as_str(), "wav" | "mp3" | "m4a" | "flac" | "webm") {
         return Err((
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "expected application/json or multipart/form-data",
+            "expected WAV, MP3, M4A, FLAC, or WebM audio",
         ));
-    };
+    }
+    let decoded = STANDARD.decode(input_audio.data).map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            "input_audio.data must be base64 audio",
+        )
+    })?;
+    let audio = decoded.as_slice();
     if audio.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "audio is empty"));
     }
@@ -211,112 +194,6 @@ async fn transcribe(
             "transcription gateway returned an invalid response",
         )
     })
-}
-
-fn audio_upload<'a>(
-    content_type: &str,
-    body: &'a [u8],
-) -> Result<(&'a [u8], &'static str), RequestError> {
-    let invalid = (
-        StatusCode::BAD_REQUEST,
-        "expected one multipart file field named 'file'",
-    );
-    let boundary = content_type
-        .split(';')
-        .skip(1)
-        .filter_map(|param| param.split_once('='))
-        .find_map(|(key, value)| {
-            key.trim()
-                .eq_ignore_ascii_case("boundary")
-                .then(|| value.trim().trim_matches('"'))
-        })
-        .filter(|value| {
-            !value.is_empty()
-                && value.len() <= 70
-                && value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"'()+_,-./:=? ".contains(&byte))
-        })
-        .ok_or(invalid)?;
-    let delimiter = format!("\r\n--{boundary}");
-    let body = body
-        .strip_prefix(&delimiter.as_bytes()[2..])
-        .and_then(|body| body.strip_prefix(b"\r\n"))
-        .ok_or(invalid)?;
-    let end = format!("{delimiter}--");
-    let body = body
-        .strip_suffix(b"\r\n")
-        .unwrap_or(body)
-        .strip_suffix(end.as_bytes())
-        .ok_or(invalid)?;
-    let split = body[..body.len().min(8192)]
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .ok_or(invalid)?;
-    let (part_headers, audio) = (&body[..split], &body[split + 4..]);
-    if audio
-        .windows(delimiter.len())
-        .any(|window| window == delimiter.as_bytes())
-    {
-        return Err(invalid);
-    }
-
-    let mut filename = None;
-    let mut mime = "";
-    for (key, value) in std::str::from_utf8(part_headers)
-        .map_err(|_| invalid)?
-        .lines()
-        .filter_map(|line| line.split_once(':'))
-    {
-        if key.eq_ignore_ascii_case("content-disposition") {
-            let mut params = value.split(';');
-            if !params
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .eq_ignore_ascii_case("form-data")
-            {
-                return Err(invalid);
-            }
-            let mut name = None;
-            for (key, value) in params.filter_map(|param| param.split_once('=')) {
-                let value = value.trim().trim_matches('"');
-                match key.trim() {
-                    "name" => name = Some(value),
-                    "filename" => filename = Some(value),
-                    _ => (),
-                }
-            }
-            if name != Some("file") {
-                return Err(invalid);
-            }
-        } else if key.eq_ignore_ascii_case("content-type") {
-            mime = value.split(';').next().unwrap_or_default().trim();
-        }
-    }
-    let filename = filename.filter(|value| !value.is_empty()).ok_or(invalid)?;
-    let extension = filename
-        .rsplit_once('.')
-        .map(|(_, ext)| ext.to_ascii_lowercase());
-    let format = match (extension.as_deref(), mime.to_ascii_lowercase().as_str()) {
-        (Some("wav"), _) => "wav",
-        (Some("mp3"), _) => "mp3",
-        (Some("m4a"), _) => "m4a",
-        (Some("flac"), _) => "flac",
-        (Some("webm"), _) => "webm",
-        (_, "audio/wav" | "audio/x-wav") => "wav",
-        (_, "audio/mpeg" | "audio/mp3") => "mp3",
-        (_, "audio/mp4" | "audio/x-m4a") => "m4a",
-        (_, "audio/flac" | "audio/x-flac") => "flac",
-        (_, "audio/webm" | "video/webm") => "webm",
-        _ => {
-            return Err((
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "expected WAV, MP3, M4A, FLAC, or WebM audio",
-            ));
-        }
-    };
-    Ok((audio, format))
 }
 
 async fn convert_audio(audio: &[u8], format: &str) -> Result<Vec<u8>, RequestError> {
