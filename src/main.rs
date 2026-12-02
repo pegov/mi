@@ -1391,20 +1391,29 @@ fn main() -> anyhow::Result<()> {
 
 fn start(cli: Cli) -> anyhow::Result<()> {
     let mut config = parse_config()?;
-    if let Some(cache_aware) = cli.cache_aware_compaction {
-        config
-            .compaction
-            .get_or_insert_with(CompactionConfig::default)
-            .cache_aware = Some(cache_aware);
-    }
-    if let Some(percent) = cli.compaction_at_percent {
-        let compaction = config
-            .compaction
-            .get_or_insert_with(CompactionConfig::default);
-        compaction.compact_at_percent = Some(percent);
-        if let Some(overrides) = &mut compaction.model_overrides {
-            for override_ in overrides.values_mut() {
-                override_.compact_at_percent = Some(percent);
+    let chat = match &cli.command {
+        cmd::Command::Local { chat }
+        | cmd::Command::OpenRouter { chat, .. }
+        | cmd::Command::DeepSeek { chat, .. }
+        | cmd::Command::OpenCode { chat, .. } => Some(chat),
+        _ => None,
+    };
+    if let Some(chat) = chat {
+        if let Some(cache_aware) = chat.cache_aware_compaction {
+            config
+                .compaction
+                .get_or_insert_with(CompactionConfig::default)
+                .cache_aware = Some(cache_aware);
+        }
+        if let Some(percent) = chat.compaction_at_percent {
+            let compaction = config
+                .compaction
+                .get_or_insert_with(CompactionConfig::default);
+            compaction.compact_at_percent = Some(percent);
+            if let Some(overrides) = &mut compaction.model_overrides {
+                for override_ in overrides.values_mut() {
+                    override_.compact_at_percent = Some(percent);
+                }
             }
         }
     }

@@ -6,9 +6,14 @@ use serde::{Deserialize, Serialize};
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
 pub struct Cli {
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct ChatArgs {
     #[arg(
         long,
-        global = true,
         num_args = 0..=1,
         default_missing_value = "true",
         require_equals = true,
@@ -17,17 +22,10 @@ pub struct Cli {
     pub cache_aware_compaction: Option<bool>,
     #[arg(
         long,
-        global = true,
         value_name = "PERCENT",
         help = "Compact when this percentage of the context window is used (default: 45; config: compaction.compact_at_percent)"
     )]
     pub compaction_at_percent: Option<u64>,
-    #[command(subcommand)]
-    pub command: Command,
-}
-
-#[derive(Debug, clap::Args)]
-pub struct ChatArgs {
     #[arg(short = 's', long, help = "Enable web search and fetch tools")]
     pub with_search: bool,
     #[arg(long, visible_alias = "rwt", help = "Enable read/write/edit tools")]
