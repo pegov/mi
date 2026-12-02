@@ -100,8 +100,8 @@ fn draw_banner(text: &str) -> String {
     format!("\n{border}| {text} |\n{border}\n")
 }
 
-const SYSTEM_PROMPT: &str = "You are an expert coding assistant operating inside mi, \
-                            a simple and minimal coding agent harness.";
+const SYSTEM_PROMPT: &str = "You are a coding agent operating inside mi, \
+                            a minimal coding agent harness.";
 
 const SYSTEM_PROMPT_SKILLS_HOWTO: &str = "If the skill is not in the system prompt, \
                                           then it is not available for auto-discovery! \
