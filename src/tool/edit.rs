@@ -29,7 +29,7 @@ impl Tool for EditTool {
                 "type": "function",
                 "strict": false,
                 "name": "edit",
-                "description": "Replace an exact string in a file. The `old_string` must match a byte sequence in the file exactly once unless `replace_all` is true. Returns a diff of the change.",
+                "description": "Replace an exact string in a file. The `old_string` must match a byte sequence in the file exactly once unless `replace_all` is true. Returns a replacement summary followed by a unified diff. In codemode, use String.raw for literal backslashes or take old_string directly from tools.read({path}).",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -62,16 +62,12 @@ impl Tool for EditTool {
         let content = fs::read_to_string(path)?;
         let count = content.matches(&args.old_string).count();
 
-        if count == 0 {
-            return Ok(FunctionOutput::Text("old_string not found in file".into()));
-        }
-
-        if !args.replace_all && count > 1 {
-            return Ok(FunctionOutput::Text(format!(
-                "old_string occurs {} times; set replace_all=true to replace all or provide more context to disambiguate",
-                count,
-            )));
-        }
+        anyhow::ensure!(count > 0, "old_string not found in {}", path.display());
+        anyhow::ensure!(
+            args.replace_all || count == 1,
+            "old_string occurs {count} times in {}; set replace_all=true or provide more context",
+            path.display()
+        );
 
         let new_content = content.replace(&args.old_string, &args.new_string);
         if content == new_content {
@@ -85,6 +81,14 @@ impl Tool for EditTool {
         let diff = TextDiff::from_lines(&content, &new_content)
             .unified_diff()
             .to_string();
-        Ok(FunctionOutput::Text(diff))
+        let noun = if count == 1 {
+            "occurrence"
+        } else {
+            "occurrences"
+        };
+        Ok(FunctionOutput::Text(format!(
+            "Replaced {count} {noun} in {}\n{diff}",
+            path.display()
+        )))
     }
 }

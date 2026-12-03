@@ -1,7 +1,7 @@
 use std::{
     fs,
     io::{Read, Seek},
-    os::unix::process::CommandExt,
+    os::unix::process::{CommandExt, ExitStatusExt},
     path::Path,
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
@@ -20,6 +20,8 @@ struct BashToolArgs {
     command: String,
     cwd: Option<String>,
     timeout: Option<u64>,
+    #[serde(default)]
+    full_output: bool,
 }
 
 pub struct BashTool {
@@ -58,6 +60,10 @@ impl Tool for BashTool {
                         "cwd": {
                             "type": "string",
                             "description": "Working directory to run the command in. Omitted or empty uses the current directory"
+                        },
+                        "full_output": {
+                            "type": "boolean",
+                            "description": "Return output without line truncation up to 64 KiB of stdout and stderr combined; above that, return the full output file path instead. Defaults to false."
                         },
                         "timeout": {
                             "type": "integer",
@@ -124,43 +130,54 @@ impl Tool for BashTool {
         stderr_file.read_to_end(&mut stderr_bytes)?;
         let mut stdout = String::from_utf8_lossy(&stdout_bytes);
         let mut stderr = String::from_utf8_lossy(&stderr_bytes);
-        let exit_code = status.code().unwrap_or(-1);
+        let exit = match status.signal() {
+            Some(signal) => format!("Killed by signal: {signal}"),
+            None => format!("Exit code: {}", status.code().unwrap_or(-1)),
+        };
 
-        let should_cut_stdout = stdout.lines().count() > self.stdout_last_n_lines;
-        let should_cut_stderr = stderr.lines().count() > self.stderr_last_n_lines;
+        let should_cut_stdout =
+            !args.full_output && stdout.lines().count() > self.stdout_last_n_lines;
+        let should_cut_stderr =
+            !args.full_output && stderr.lines().count() > self.stderr_last_n_lines;
+        let file_only = args.full_output && stdout.len() + stderr.len() > 64 * 1024;
 
-        let combined = if should_cut_stdout || should_cut_stderr {
+        let combined = if should_cut_stdout || should_cut_stderr || file_only {
             let temp_file_path = tempfile::NamedTempFile::new()?.into_temp_path().keep()?;
             fs::write(
                 &temp_file_path,
                 [stdout.as_ref(), stderr.as_ref()].join("\n"),
             )?;
 
-            if !stdout.is_empty() && should_cut_stdout {
+            if file_only {
+                return Ok(FunctionOutput::Text(format_output(
+                    Some(&temp_file_path),
+                    &exit,
+                    "Output exceeds 64 KiB; read the file for full output.",
+                    "",
+                )));
+            }
+
+            if should_cut_stdout {
                 stdout = format_cut(&stdout, self.stdout_last_n_lines).into();
             }
 
-            if !stderr.is_empty() && should_cut_stderr {
+            if should_cut_stderr {
                 stderr = format_cut(&stderr, self.stderr_last_n_lines).into();
             }
 
-            format_output(Some(&temp_file_path), exit_code, &stdout, &stderr)
+            format_output(Some(&temp_file_path), &exit, &stdout, &stderr)
         } else {
-            format_output(None, exit_code, &stdout, &stderr)
+            format_output(None, &exit, &stdout, &stderr)
         };
 
         Ok(FunctionOutput::Text(combined))
     }
 }
 
-fn format_output(path: Option<&Path>, exit_code: i32, stdout: &str, stderr: &str) -> String {
+fn format_output(path: Option<&Path>, exit: &str, stdout: &str, stderr: &str) -> String {
     let header = match path {
-        Some(path) => format!(
-            "Full output file path: {}\nExit code: {}",
-            path.display(),
-            exit_code
-        ),
-        None => format!("Exit code: {}", exit_code),
+        Some(path) => format!("Full output file path: {}\n{exit}", path.display()),
+        None => exit.to_owned(),
     };
     if stdout.is_empty() && stderr.is_empty() {
         header

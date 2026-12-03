@@ -53,6 +53,7 @@ impl CodeMode {
             "description": format!(
                 "Run synchronous JavaScript to combine up to {MAX_CALLS} tool calls. \
                  Call tools.<name>(args) with the tool's usual argument object; it returns text and throws on errors. \
+                 Use try/catch per call to continue after an error, or text(tools.edit(args)) to report progress as edits happen. Tool side effects are not rolled back. \
                  Available tools: {}. Example: return tools.bash({{command: 'pwd'}}).trim(); \
                  text(value) appends text or JSON to the output, as does a non-undefined return value. console.log(...values) records diagnostics. \
                  If available, tools.read_image({{path}}) attaches the image to the output and returns a placeholder (up to {MAX_ATTACHMENT_PARTS} attachments). \
@@ -99,6 +100,7 @@ impl CodeMode {
         let store = Rc::new(RefCell::new(store));
         let output = Rc::new(RefCell::new((String::new(), String::new())));
         let attachments = Rc::new(RefCell::new(Vec::new()));
+        let completed_calls = Rc::new(Cell::new(0));
 
         let result = context.with(|ctx| {
             let active = Rc::new(Cell::new(true));
@@ -135,6 +137,7 @@ impl CodeMode {
                 let calls = Rc::new(Cell::new(0));
                 for (name, tool) in &self.tools {
                     let calls = Rc::clone(&calls);
+                    let completed_calls = Rc::clone(&completed_calls);
                     let tool = Arc::clone(tool);
                     let cancelled = Arc::clone(cancelled);
                     let check = check.clone();
@@ -163,17 +166,19 @@ impl CodeMode {
                             .call_cancellable(&args, &cancelled);
                         deadline.set(Instant::now() + JS_TIMEOUT);
                         check(&ctx)?;
-                        match output.map_err(|e| Exception::throw_message(&ctx, &e.to_string()))? {
-                            FunctionOutput::Text(text) => Ok(text),
+                        let text = match output.map_err(|e| Exception::throw_message(&ctx, &e.to_string()))? {
+                            FunctionOutput::Text(text) => text,
                             FunctionOutput::Parts(parts) => {
                                 let mut attachments = attachments.borrow_mut();
                                 if attachments.len() + parts.len() > MAX_ATTACHMENT_PARTS {
                                     return Err(Exception::throw_range(&ctx, "attachment limit reached"));
                                 }
                                 attachments.extend(parts);
-                                Ok("[image attached]".into())
+                                "[image attached]".into()
                             }
-                        }
+                        };
+                        completed_calls.set(completed_calls.get() + 1);
+                        Ok(text)
                     };
                     tools.set(name.as_str(), Function::new(ctx.clone(), call)?)?;
                 }
@@ -326,12 +331,20 @@ impl CodeMode {
         }
         let store = if let Err(error) = result {
             let prefix = "Script error: ";
-            anyhow::ensure!(
-                output_bytes + prefix.len() + error.len() <= MAX_OUTPUT_BYTES,
-                OUTPUT_LIMIT_ERROR
-            );
+            let error_output_bytes = output_bytes + prefix.len() + error.len();
+            anyhow::ensure!(error_output_bytes <= MAX_OUTPUT_BYTES, OUTPUT_LIMIT_ERROR);
             text.push_str(prefix);
             text.push_str(&error);
+
+            let completed = completed_calls.get();
+            if completed > 0 {
+                let note = format!(
+                    "\nCompleted tool calls: {completed}. Tool side effects were not rolled back."
+                );
+                if error_output_bytes + note.len() <= MAX_OUTPUT_BYTES {
+                    text.push_str(&note);
+                }
+            }
             None
         } else {
             Some(store.take())
