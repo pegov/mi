@@ -1,4 +1,5 @@
 pub mod bash;
+pub mod codemode;
 pub mod common;
 pub mod edit;
 pub mod fetch;
@@ -9,7 +10,8 @@ pub mod tail;
 pub mod write;
 
 pub use bash::BashTool;
-pub use common::{Tool, format_lines};
+pub use codemode::{CodeMode, CodeModeStore};
+pub use common::{Tool, ToolHandle, format_lines};
 pub use edit::EditTool;
 pub use fetch::FetchTool;
 pub use read::Read;

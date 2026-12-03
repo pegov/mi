@@ -4,7 +4,10 @@ use std::{
     os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::Duration,
 };
@@ -71,13 +74,13 @@ impl Tool for BashTool {
     }
 
     fn call(&mut self, args: &str) -> anyhow::Result<FunctionOutput> {
-        self.call_cancellable(args, &AtomicBool::new(false))
+        self.call_cancellable(args, &Arc::new(AtomicBool::new(false)))
     }
 
     fn call_cancellable(
         &mut self,
         args: &str,
-        cancelled: &AtomicBool,
+        cancelled: &Arc<AtomicBool>,
     ) -> anyhow::Result<FunctionOutput> {
         let args: BashToolArgs = serde_json::from_str(args)?;
         let timeout = args.timeout.unwrap_or(60);

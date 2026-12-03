@@ -1,4 +1,11 @@
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+
 use crate::responses::FunctionOutput;
+
+pub type ToolHandle = Arc<Mutex<Box<dyn Tool + Send>>>;
 
 pub fn format_lines(lines: &[&str], first_line: usize, numbered: bool) -> String {
     let mut output = String::new();
@@ -22,9 +29,9 @@ pub trait Tool {
     fn call_cancellable(
         &mut self,
         args: &str,
-        cancelled: &std::sync::atomic::AtomicBool,
+        cancelled: &Arc<AtomicBool>,
     ) -> anyhow::Result<FunctionOutput> {
-        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+        if cancelled.load(Ordering::Relaxed) {
             return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
         }
         self.call(args)

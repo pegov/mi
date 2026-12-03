@@ -39,7 +39,7 @@ use crate::{
         Event, FunctionOutput, InputItem, ItemKind, ProviderPreferences, Response, Role, Status,
     },
     skill::{Skill, format_skills, manually_invoke_skill, parse_skills},
-    tool::Tool,
+    tool::{CodeMode, Tool, ToolHandle},
     tui::Tui,
     xdg::{CompactionConfig, get_root_agents_md, load_system_prompt_preset, parse_config},
 };
@@ -47,7 +47,7 @@ use crate::{
 #[derive(Default)]
 struct Tools {
     defs: Vec<serde_json::Value>,
-    map: HashMap<String, Arc<Mutex<Box<dyn Tool + Send>>>>,
+    map: HashMap<String, ToolHandle>,
 }
 
 impl Tools {
@@ -57,7 +57,7 @@ impl Tools {
             .insert(tool.name().to_owned(), Arc::new(Mutex::new(tool)));
     }
 
-    fn get(&self, name: &str) -> Option<Arc<Mutex<Box<dyn Tool + Send>>>> {
+    fn get(&self, name: &str) -> Option<ToolHandle> {
         self.map.get(name).cloned()
     }
 }
@@ -540,6 +540,12 @@ fn run_chat(
         system_prompt.push_str("\n\n");
         system_prompt.push_str(SYSTEM_PROMPT_WEB_TOOLS);
     }
+    let mut codemode_tools = tool_registry.map.clone();
+    codemode_tools.remove("read_image");
+    let codemode = Arc::new(CodeMode {
+        tools: codemode_tools,
+    });
+    tool_registry.defs.push(codemode.json());
     let tool_tokens = compaction::estimate_tools_tokens(&tool_registry.defs);
 
     let mut tui = Tui::new(
@@ -1077,20 +1083,31 @@ fn run_chat(
                 for tool_call in assistant_message.tool_calls() {
                     tui.activity = Some("Tool-calling");
                     tui.tool(tool_call.name(), tool_call.arguments())?;
-                    if let Some(tool_impl) = tool_registry.get(tool_call.name()) {
+                    let tool_impl = tool_registry.get(tool_call.name());
+                    let code_call = (tool_call.name() == CodeMode::NAME)
+                        .then(|| (Arc::clone(&codemode), chat.session.codemode_store.clone()));
+                    if code_call.is_some() || tool_impl.is_some() {
                         let arguments = tool_call.arguments().to_owned();
-                        let result = tui
-                            .run(move |cancelled| match tool_impl.try_lock() {
-                                Ok(mut tool_impl) => {
-                                    tool_impl.call_cancellable(&arguments, &cancelled)
+                        let (result, store) = tui
+                            .run(move |cancelled| {
+                                if let Some((codemode, store)) = code_call {
+                                    return codemode.run(&arguments, &cancelled, store);
                                 }
-                                Err(_) => {
-                                    anyhow::bail!("tool is still busy from an interrupted call")
-                                }
+                                let tool_impl = tool_impl.unwrap();
+                                let mut tool_impl = tool_impl.try_lock().map_err(|_| {
+                                    anyhow::anyhow!("tool is still busy from an interrupted call")
+                                })?;
+                                Ok((tool_impl.call_cancellable(&arguments, &cancelled)?, None))
                             })?
                             .unwrap_or_else(|e| {
-                                FunctionOutput::Text(format!("failed to call tool: {e}"))
+                                (
+                                    FunctionOutput::Text(format!("failed to call tool: {e}")),
+                                    None,
+                                )
                             });
+                        if let Some(store) = store {
+                            chat.session.codemode_store = store;
+                        }
                         if show_tool_output && !matches!(tool_call.name(), "search" | "fetch") {
                             tui.print(printer::Mode::Content, result.display_text())?;
                         }

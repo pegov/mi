@@ -5,6 +5,7 @@ use std::{collections::BTreeSet, fs};
 use crate::{
     compaction,
     responses::{self, InputItem, Item, ProviderPreferences, Role, Status},
+    tool::CodeModeStore,
     xdg::get_session_path,
 };
 
@@ -239,6 +240,7 @@ impl Chat {
                 compactions: vec![],
                 omitted: vec![],
                 opencode_session: None,
+                codemode_store: CodeModeStore::new(),
             }
         } else {
             serde_json::from_value(value)?
@@ -259,6 +261,8 @@ pub struct Session {
     pub omitted: Vec<(usize, usize)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencode_session: Option<String>,
+    #[serde(default, skip_serializing_if = "CodeModeStore::is_empty")]
+    pub codemode_store: CodeModeStore,
 }
 
 impl Session {
@@ -269,6 +273,7 @@ impl Session {
             compactions: vec![],
             omitted: vec![],
             opencode_session: None,
+            codemode_store: CodeModeStore::new(),
         }
     }
 
