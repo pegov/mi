@@ -29,7 +29,7 @@ pub trait Tool {
     fn call_cancellable(
         &mut self,
         args: &str,
-        cancelled: &Arc<AtomicBool>,
+        cancelled: &AtomicBool,
     ) -> anyhow::Result<FunctionOutput> {
         if cancelled.load(Ordering::Relaxed) {
             return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());

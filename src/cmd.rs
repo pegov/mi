@@ -28,8 +28,6 @@ pub struct ChatArgs {
     pub compaction_at_percent: Option<u64>,
     #[arg(short = 's', long, help = "Enable web search and fetch tools")]
     pub with_search: bool,
-    #[arg(long, visible_alias = "rwt", help = "Enable read/write/edit tools")]
-    pub rw_tools: bool,
     #[arg(long, visible_alias = "imgt", help = "Enable the read_image tool")]
     pub image_tool: bool,
     #[arg(

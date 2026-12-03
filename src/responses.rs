@@ -114,7 +114,10 @@ impl FunctionOutput {
     pub fn display_text(&self) -> &str {
         match self {
             Self::Text(text) => text,
-            Self::Parts(_) => "[Image attached]",
+            Self::Parts(parts) => match parts.first() {
+                Some(FunctionOutputPart::InputText { text }) => text,
+                _ => "[Image attached]",
+            },
         }
     }
 }
@@ -122,6 +125,7 @@ impl FunctionOutput {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum FunctionOutputPart {
+    InputText { text: String },
     InputImage { image_url: String, detail: String },
 }
 

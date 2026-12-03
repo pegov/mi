@@ -175,7 +175,6 @@ struct ChatOptions {
     show_tool_output: bool,
     models_url: Option<String>,
     search_base_url: Option<String>,
-    rw_tools: bool,
     image_tool: bool,
 }
 
@@ -513,18 +512,13 @@ fn run_chat(
         .timeout(Duration::from_secs(600))
         .build()?;
 
-    let bash_tool = tool::BashTool::new(300, 300);
-    let mut tool_registry = if opts.rw_tools {
-        make_tools![
-            bash_tool,
-            tool::Read,
-            tool::Tail,
-            tool::WriteTool,
-            tool::EditTool
-        ]
-    } else {
-        make_tools![bash_tool]
-    };
+    let mut tool_registry = make_tools![
+        tool::BashTool::new(300, 300),
+        tool::Read,
+        tool::Tail,
+        tool::WriteTool,
+        tool::EditTool
+    ];
     if opts.image_tool {
         tool_registry.push(Box::new(tool::ReadImage));
     }
@@ -540,10 +534,8 @@ fn run_chat(
         system_prompt.push_str("\n\n");
         system_prompt.push_str(SYSTEM_PROMPT_WEB_TOOLS);
     }
-    let mut codemode_tools = tool_registry.map.clone();
-    codemode_tools.remove("read_image");
     let codemode = Arc::new(CodeMode {
-        tools: codemode_tools,
+        tools: tool_registry.map.clone(),
     });
     tool_registry.defs.push(codemode.json());
     let tool_tokens = compaction::estimate_tools_tokens(&tool_registry.defs);
@@ -1451,7 +1443,6 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 oneshot: chat.oneshot,
                 show_reasoning: chat.show_reasoning,
                 show_tool_output: chat.show_tool_output,
-                rw_tools: chat.rw_tools,
                 image_tool: chat.image_tool,
                 search_base_url: if chat.with_search {
                     Some(
@@ -1530,7 +1521,6 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 oneshot: chat.oneshot,
                 show_reasoning: chat.show_reasoning,
                 show_tool_output: chat.show_tool_output,
-                rw_tools: chat.rw_tools,
                 image_tool: chat.image_tool,
                 search_base_url: if chat.with_search {
                     Some(
@@ -1590,7 +1580,6 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 oneshot: chat.oneshot,
                 show_reasoning: chat.show_reasoning,
                 show_tool_output: chat.show_tool_output,
-                rw_tools: chat.rw_tools,
                 image_tool: chat.image_tool,
                 models_url: Some(format!("{base_url}/models")),
                 search_base_url: chat.with_search.then_some(base_url),
@@ -1644,7 +1633,6 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 oneshot: chat.oneshot,
                 show_reasoning: chat.show_reasoning,
                 show_tool_output: chat.show_tool_output,
-                rw_tools: chat.rw_tools,
                 image_tool: chat.image_tool,
                 search_base_url: if chat.with_search {
                     Some(

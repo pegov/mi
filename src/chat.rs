@@ -477,7 +477,15 @@ impl Message {
                         responses::FunctionOutput::Text(text) => {
                             compaction::estimate_text_tokens(text)
                         }
-                        responses::FunctionOutput::Parts(parts) => 1024 * parts.len() as u64,
+                        responses::FunctionOutput::Parts(parts) => parts
+                            .iter()
+                            .map(|part| match part {
+                                responses::FunctionOutputPart::InputText { text } => {
+                                    compaction::estimate_text_tokens(text)
+                                }
+                                responses::FunctionOutputPart::InputImage { .. } => 1024,
+                            })
+                            .sum(),
                     }
             }
         }
