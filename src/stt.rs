@@ -73,7 +73,7 @@ struct Usage {
 
 pub fn serve(host: &str, port: u16, model: SttModel, base_url: &str) -> anyhow::Result<()> {
     let (model, provider) = match model {
-        SttModel::Mai => ("microsoft/mai-transcribe-2", "azure"),
+        SttModel::Mai => ("microsoft/mai-transcribe-2.5", "azure"),
     };
 
     tokio::runtime::Builder::new_multi_thread()
