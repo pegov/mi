@@ -176,6 +176,7 @@ struct ChatOptions {
     models_url: Option<String>,
     search_base_url: Option<String>,
     image_tool: bool,
+    media_marker: Option<String>,
 }
 
 fn compact_instructions(prompt: &str) -> Option<&str> {
@@ -628,6 +629,7 @@ fn run_chat(
         tool_registry.defs.clone(),
         &system_prompt,
     );
+    chat.set_media_marker(opts.media_marker);
     if resume {
         chat.resume()?;
     }
@@ -1197,6 +1199,7 @@ struct OpenCodeModelInfo {
 #[derive(Deserialize)]
 struct LlamaProps {
     default_generation_settings: LlamaGenerationSettings,
+    media_marker: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1443,13 +1446,15 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 "{}/props",
                 base_url.trim_end_matches('/').trim_end_matches("/v1")
             );
-            let ctx_size = reqwest::blocking::Client::builder()
+            let props = reqwest::blocking::Client::builder()
                 .timeout(Duration::from_secs(2))
                 .build()?
                 .get(&props_url)
                 .send()
                 .and_then(|res| res.json::<LlamaProps>())
-                .ok()
+                .ok();
+            let ctx_size = props
+                .as_ref()
                 .and_then(|props| props.default_generation_settings.n_ctx);
 
             let opts = ChatOptions {
@@ -1478,6 +1483,7 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                     None
                 },
                 models_url: None,
+                media_marker: props.and_then(|props| props.media_marker),
             };
 
             run_chat(
@@ -1540,6 +1546,7 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 show_reasoning: chat.show_reasoning,
                 show_tool_output: chat.show_tool_output,
                 image_tool: chat.image_tool,
+                media_marker: None,
                 search_base_url: if chat.with_search {
                     Some(
                         match chat.search_provider {
@@ -1599,6 +1606,7 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 show_reasoning: chat.show_reasoning,
                 show_tool_output: chat.show_tool_output,
                 image_tool: chat.image_tool,
+                media_marker: None,
                 models_url: Some(format!("{base_url}/models")),
                 search_base_url: chat.with_search.then_some(base_url),
             };
@@ -1652,6 +1660,7 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 show_reasoning: chat.show_reasoning,
                 show_tool_output: chat.show_tool_output,
                 image_tool: chat.image_tool,
+                media_marker: None,
                 search_base_url: if chat.with_search {
                     Some(
                         match chat.search_provider {

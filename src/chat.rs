@@ -17,6 +17,7 @@ pub struct Chat {
     service_tier: Option<&'static str>,
     reasoning_effort: &'static str,
     tools: Vec<Value>,
+    media_marker: Option<String>,
     pub session: Session,
 }
 
@@ -35,7 +36,62 @@ impl Chat {
             service_tier,
             reasoning_effort,
             tools,
+            media_marker: None,
             session: Session::new_system(system),
+        }
+    }
+
+    pub fn set_media_marker(&mut self, media_marker: Option<String>) {
+        self.media_marker = media_marker;
+    }
+
+    // llama.cpp's multimodal tokenizer reads this marker as an image placeholder and
+    // rejects the whole prompt unless media follows, so text must never carry it.
+    fn scrub(&self, input: &mut [InputItem]) {
+        let Some(marker) = &self.media_marker else {
+            return;
+        };
+        let scrub = |text: &mut String| {
+            if text.contains(marker.as_str()) {
+                *text = text.replace(marker.as_str(), "");
+            }
+        };
+        let scrub_output = |output: &mut responses::FunctionOutput| match output {
+            responses::FunctionOutput::Text(text) => scrub(text),
+            responses::FunctionOutput::Parts(parts) => {
+                for part in parts {
+                    if let responses::FunctionOutputPart::InputText { text } = part {
+                        scrub(text);
+                    }
+                }
+            }
+        };
+        let scrub_part = |part: &mut responses::MessagePart| match part {
+            responses::MessagePart::InputText { text }
+            | responses::MessagePart::OutputText { text, .. } => scrub(text),
+            responses::MessagePart::Refusal { refusal } => scrub(refusal),
+            responses::MessagePart::InputImage { .. } => {}
+        };
+        let scrub_reasoning = |part: &mut responses::ReasoningPart| match part {
+            responses::ReasoningPart::ReasoningText { text }
+            | responses::ReasoningPart::SummaryText { text } => scrub(text),
+        };
+        for item in input {
+            match item {
+                InputItem::Message { content, .. } => scrub(content),
+                InputItem::Item(Item::Message { content, .. }) => {
+                    content.iter_mut().for_each(&scrub_part)
+                }
+                InputItem::Item(Item::FunctionCall(call)) => scrub(&mut call.arguments),
+                InputItem::Item(Item::FunctionCallOutput { output, .. }) => scrub_output(output),
+                InputItem::Item(Item::Reasoning {
+                    content, summary, ..
+                }) => content
+                    .iter_mut()
+                    .flatten()
+                    .chain(summary.iter_mut().flatten())
+                    .for_each(&scrub_reasoning),
+            }
         }
     }
 
@@ -139,10 +195,11 @@ impl Chat {
 
     pub fn payload(
         &self,
-        input: Vec<InputItem>,
+        mut input: Vec<InputItem>,
         stream: bool,
         with_tools: bool,
     ) -> responses::Request<'_> {
+        self.scrub(&mut input);
         let tools = (with_tools && !self.tools.is_empty()).then_some(self.tools.as_slice());
         responses::Request {
             model: &self.model,
