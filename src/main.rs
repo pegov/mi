@@ -615,11 +615,7 @@ fn run_chat(
         cursor = Cursor::new(max_context);
     }
     if max_context.is_none() && settings.enabled {
-        tui.write("Context capacity is unknown; automatic threshold compaction is disabled.")?;
-        if opts.models_url.is_none() {
-            tui.write(" Set local.context_window to enable it.")?;
-        }
-        tui.write("\n")?;
+        tui.write("Context capacity is unknown; automatic threshold compaction is disabled.\n")?;
     }
 
     let mut prompt_history = Vec::new();
@@ -1199,6 +1195,16 @@ struct OpenCodeModelInfo {
 }
 
 #[derive(Deserialize)]
+struct LlamaProps {
+    default_generation_settings: LlamaGenerationSettings,
+}
+
+#[derive(Deserialize)]
+struct LlamaGenerationSettings {
+    n_ctx: Option<u64>,
+}
+
+#[derive(Deserialize)]
 struct OpenCodeModelLimits {
     context: Option<u64>,
     output: Option<u64>,
@@ -1369,7 +1375,7 @@ fn main() -> anyhow::Result<()> {
     let cli = cmd::Cli::parse();
     let reset = match &cli.command {
         cmd::Command::McpServer | cmd::Command::SttServer { .. } => return start(cli),
-        cmd::Command::Local { chat }
+        cmd::Command::Local { chat, .. }
         | cmd::Command::OpenRouter { chat, .. }
         | cmd::Command::DeepSeek { chat, .. }
         | cmd::Command::OpenCode { chat, .. } => chat.oneshot.is_none(),
@@ -1401,7 +1407,7 @@ fn main() -> anyhow::Result<()> {
 fn start(cli: Cli) -> anyhow::Result<()> {
     let mut config = parse_config()?;
     let chat = match &cli.command {
-        cmd::Command::Local { chat }
+        cmd::Command::Local { chat, .. }
         | cmd::Command::OpenRouter { chat, .. }
         | cmd::Command::DeepSeek { chat, .. }
         | cmd::Command::OpenCode { chat, .. } => Some(chat),
@@ -1433,6 +1439,18 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 config.load_profile(chat.profile.as_deref(), chat.system_prompt_preset)?;
             let base_url = config.local.base_url;
             let responses_url = format!("{}/responses", base_url.trim_end_matches('/'));
+            let props_url = format!(
+                "{}/props",
+                base_url.trim_end_matches('/').trim_end_matches("/v1")
+            );
+            let ctx_size = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(2))
+                .build()?
+                .get(&props_url)
+                .send()
+                .and_then(|res| res.json::<LlamaProps>())
+                .ok()
+                .and_then(|props| props.default_generation_settings.n_ctx);
 
             let opts = ChatOptions {
                 opencode: false,
@@ -1465,7 +1483,7 @@ fn start(cli: Cli) -> anyhow::Result<()> {
             run_chat(
                 OpenRouterModel::None,
                 OpenRouterReasoning::None.as_str(),
-                config.local.context_window,
+                ctx_size,
                 None,
                 config.compaction,
                 None,

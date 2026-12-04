@@ -107,8 +107,6 @@ impl Config {
 #[derive(Debug, Deserialize)]
 pub struct LocalConfig {
     pub base_url: String,
-    #[serde(default, alias = "contextWindow")]
-    pub context_window: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
