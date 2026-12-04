@@ -15,6 +15,7 @@ use crate::cmd::SttModel;
 
 const MAX_AUDIO_BYTES: usize = 25_000_000;
 const MAX_BODY_BYTES: usize = MAX_AUDIO_BYTES.div_ceil(3) * 4 + 8192;
+const MAX_RETRIES: u32 = 4;
 const TRANSCRIPTION_PATH: &str = "/audio/transcriptions";
 
 type RequestError = (StatusCode, &'static str);
@@ -165,19 +166,42 @@ async fn transcribe(
             only: [gateway.provider],
         },
     };
-    let response = gateway
-        .client
-        .post(gateway.url)
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|err| {
-            eprintln!("STT gateway request failed: {}", err.without_url());
-            (
-                StatusCode::BAD_GATEWAY,
-                "transcription gateway request failed",
-            )
-        })?;
+    let mut delay = Duration::from_secs(1);
+    let mut attempt = 0;
+    let response = loop {
+        let response = gateway
+            .client
+            .post(gateway.url.clone())
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|err| {
+                eprintln!("STT gateway request failed: {}", err.without_url());
+                (
+                    StatusCode::BAD_GATEWAY,
+                    "transcription gateway request failed",
+                )
+            })?;
+        if response.status() != StatusCode::TOO_MANY_REQUESTS || attempt == MAX_RETRIES {
+            break response;
+        }
+        if let Some(retry_after) = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+        {
+            delay = delay.max(Duration::from_secs(retry_after));
+        }
+        eprintln!(
+            "STT gateway returned 429, retrying in {}s (retry {}/{MAX_RETRIES})",
+            delay.as_secs_f64(),
+            attempt + 1,
+        );
+        tokio::time::sleep(delay).await;
+        delay *= 2;
+        attempt += 1;
+    };
     let status = response.status();
     if !status.is_success() {
         let status = if status.is_client_error() || status.is_server_error() {
