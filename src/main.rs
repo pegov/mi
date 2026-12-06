@@ -1377,7 +1377,11 @@ fn reset_terminal() {
 fn main() -> anyhow::Result<()> {
     let cli = cmd::Cli::parse();
     let reset = match &cli.command {
-        cmd::Command::McpServer | cmd::Command::SttServer { .. } => return start(cli),
+        cmd::Command::McpServer
+        | cmd::Command::SttServer { .. }
+        | cmd::Command::ImageGen { .. } => {
+            return start(cli);
+        }
         cmd::Command::Local { chat, .. }
         | cmd::Command::OpenRouter { chat, .. }
         | cmd::Command::DeepSeek { chat, .. }
@@ -1696,18 +1700,21 @@ fn start(cli: Cli) -> anyhow::Result<()> {
             prompt,
             resolution,
             aspect_ratio,
-            output_dir,
+            output,
+            output_name,
             input_reference_path,
         } => {
             let base_url = config.openrouter.base_url;
             let image_url = format!("{base_url}/images");
             image::generate_image(
                 &image_url,
-                model,
+                model.model(),
+                model.provider(),
                 prompt,
                 resolution,
                 aspect_ratio,
-                &output_dir,
+                &output,
+                &output_name,
                 &input_reference_path,
             )?;
         }

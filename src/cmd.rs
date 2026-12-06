@@ -129,8 +129,8 @@ pub enum Command {
     },
     #[command(name = "image-gen")]
     ImageGen {
-        #[arg(long, default_value = "bytedance-seed/seedream-4.5")]
-        model: String,
+        #[arg(long, value_enum, default_value = "bytedance-seed/seedream-4.5")]
+        model: ImageModel,
 
         #[arg(long)]
         prompt: String,
@@ -141,8 +141,14 @@ pub enum Command {
         #[arg(long, default_value = "16:9")]
         aspect_ratio: String,
 
-        #[arg(long)]
-        output_dir: PathBuf,
+        #[arg(long, help = "Output directory, created if missing")]
+        output: PathBuf,
+
+        #[arg(
+            long,
+            help = "File name without extension; extension follows the returned media type"
+        )]
+        output_name: String,
 
         #[arg(long, num_args = 1..)]
         input_reference_path: Vec<String>,
@@ -167,6 +173,34 @@ pub enum Command {
     McpServer,
     #[command(name = "mcp-client")]
     McpClient,
+}
+
+#[derive(Clone, Debug, ValueEnum)]
+pub enum ImageModel {
+    #[value(name = "bytedance-seed/seedream-4.5", help = "seed")]
+    Seedream45,
+    #[value(name = "microsoft/mai-image-2.7-flash", help = "azure")]
+    MaiImage27Flash,
+    #[value(name = "google/gemini-nano-banana-2.1", help = "google-ai-studio")]
+    GeminiNanoBanana21,
+}
+
+impl ImageModel {
+    pub fn model(&self) -> &'static str {
+        match *self {
+            Self::Seedream45 => "bytedance-seed/seedream-4.5",
+            Self::MaiImage27Flash => "microsoft/mai-image-2.7-flash",
+            Self::GeminiNanoBanana21 => "google/gemini-nano-banana-2.1",
+        }
+    }
+
+    pub fn provider(&self) -> &'static str {
+        match self {
+            Self::Seedream45 => "seed",
+            Self::MaiImage27Flash => "azure",
+            Self::GeminiNanoBanana21 => "google-ai-studio",
+        }
+    }
 }
 
 #[derive(Clone, Debug, ValueEnum)]

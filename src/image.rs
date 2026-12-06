@@ -1,8 +1,4 @@
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{fs, path::Path, time::Duration};
 
 use base64::{Engine, engine::general_purpose};
 
@@ -64,11 +60,13 @@ pub fn parse_paste(mut text: String) -> anyhow::Result<String> {
 
 pub fn generate_image(
     gateway: &str,
-    model: String,
+    model: &str,
+    provider: &str,
     prompt: String,
     resolution: String,
     aspect_ratio: String,
     output_dir: &Path,
+    output_name: &str,
     reference_paths: &[String],
 ) -> anyhow::Result<()> {
     fs::create_dir_all(output_dir)?;
@@ -110,6 +108,7 @@ pub fn generate_image(
     let mut payload = serde_json::json!(
         {
             "model": model,
+            "provider": { "order": [provider], "allow_fallbacks": false },
             "prompt": prompt,
             "resolution": resolution,
             "aspect_ratio": aspect_ratio,
@@ -152,13 +151,12 @@ pub fn generate_image(
             _ => "bin",
         };
 
-        let stem = if images.len() == 1 {
-            "generated".to_string()
+        let stem = if i == 0 {
+            output_name.to_string()
         } else {
-            format!("generated_{:02}", i + 1)
+            format!("{output_name}_{:02}", i + 1)
         };
-
-        let out_path = unique_path(output_dir, &stem, ext);
+        let out_path = output_dir.join(format!("{stem}.{ext}"));
 
         let bytes = general_purpose::STANDARD.decode(b64)?;
 
@@ -178,18 +176,4 @@ pub fn generate_image(
     }
 
     Ok(())
-}
-
-fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
-    let candidate = dir.join(format!("{}.{}", stem, ext));
-    if !candidate.exists() {
-        return candidate;
-    }
-    for n in 1u32.. {
-        let candidate = dir.join(format!("{}_{}.{}", stem, n, ext));
-        if !candidate.exists() {
-            return candidate;
-        }
-    }
-    unreachable!()
 }
