@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     io::{self, Write},
     sync::{
         Arc,
@@ -12,7 +13,7 @@ use std::{
 use clap::ValueEnum;
 use crossterm::{
     ExecutableCommand, SynchronizedUpdate,
-    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags},
+    event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags},
     terminal::disable_raw_mode,
 };
 use ratatui::{
@@ -34,6 +35,12 @@ pub struct Tui {
     pub prompt: String,
     pub images: Vec<String>,
     pub image_menu: Option<String>,
+    pub queue_open: bool,
+    pub queue_input: String,
+    pub queued: VecDeque<QueuedPrompt>,
+    pub queue_paused: bool,
+    pub steer: VecDeque<String>,
+    pub generating: bool,
     pub status: String,
     pub accepting_input: bool,
     pub activity: Option<&'static str>,
@@ -48,6 +55,35 @@ pub struct Tui {
     mode: Mode,
     style: Style,
     code_delimiter: usize,
+}
+
+pub enum TuiKey {
+    Continue,
+    Interrupt,
+}
+
+pub struct QueuedPrompt {
+    pub text: String,
+    pub images: Vec<String>,
+    pub literal: bool,
+}
+
+impl QueuedPrompt {
+    pub fn new(text: String, images: Vec<String>) -> Self {
+        Self {
+            text,
+            images,
+            literal: false,
+        }
+    }
+
+    pub fn literal(text: String) -> Self {
+        Self {
+            text,
+            images: Vec::new(),
+            literal: true,
+        }
+    }
 }
 
 fn wrap_lines(
@@ -139,6 +175,12 @@ impl Tui {
             prompt: String::new(),
             images: Vec::new(),
             image_menu: None,
+            queue_open: false,
+            queue_input: String::new(),
+            queued: VecDeque::new(),
+            queue_paused: false,
+            steer: VecDeque::new(),
+            generating: false,
             status,
             accepting_input: false,
             activity: None,
@@ -169,6 +211,7 @@ impl Tui {
     pub fn command_matches(&self) -> Vec<(&str, &str)> {
         if !self.accepting_input
             || self.image_menu.is_some()
+            || self.queue_open
             || self.commands_dismissed
             || !self.prompt.starts_with('/')
         {
@@ -220,9 +263,11 @@ impl Tui {
         let terminal = self.terminal.as_mut().unwrap();
         terminal.autoresize()?;
         let size = terminal.size()?;
-        let text = if let Some(menu) = &self.image_menu {
+        let text = if self.queue_open {
+            self.queue_menu_text()
+        } else if let Some(menu) = &self.image_menu {
             menu.clone()
-        } else if self.accepting_input {
+        } else if self.accepting_input || !self.prompt.is_empty() {
             if self.images.is_empty() {
                 format!("> {}", self.prompt)
             } else {
@@ -235,7 +280,7 @@ impl Tui {
         } else {
             String::new()
         };
-        let style = if self.accepting_input {
+        let style = if self.accepting_input || self.queue_open {
             Style::default()
         } else {
             Style::default().fg(Color::Rgb(255, 165, 0))
@@ -248,10 +293,38 @@ impl Tui {
             self.style,
             (self.mode == Mode::Content).then_some(&mut code_delimiter),
         );
+        let mut status_lines = vec![Line::styled(
+            self.status.clone(),
+            Style::default().fg(Color::Green),
+        )];
+        let mut queue_info = String::new();
+        if !self.queued.is_empty() {
+            let paused = if self.queue_paused { " (paused)" } else { "" };
+            queue_info.push_str(&format!("queued {}{paused}", self.queued.len()));
+        }
+        if !self.steer.is_empty() {
+            if !queue_info.is_empty() {
+                queue_info.push_str(" | ");
+            }
+            queue_info.push_str(&format!("steer {}", self.steer.len()));
+        }
+        if let Some(first) = self.queued.front() {
+            let preview: String = first.text.replace('\n', " ").chars().take(24).collect();
+            queue_info.push_str(&format!(" | queued: {preview}"));
+        }
+        if let Some(first) = self.steer.front() {
+            let preview: String = first.replace('\n', " ").chars().take(24).collect();
+            queue_info.push_str(&format!(" | steer: {preview}"));
+        }
+        if !queue_info.is_empty() {
+            status_lines.push(Line::styled(queue_info, Style::default().fg(Color::Green)));
+        }
+        let status_height = status_lines.len();
         let matches = self.command_matches();
         let available_height = usize::from(size.height);
-        let available_height = available_height - (input.len() + 2).min(available_height);
-        let menu_height = if self.accepting_input && self.image_menu.is_none() {
+        let available_height =
+            available_height - (input.len() + status_height + 1).min(available_height);
+        let menu_height = if self.accepting_input && self.image_menu.is_none() && !self.queue_open {
             self.commands
                 .len()
                 .max(matches.len())
@@ -283,8 +356,8 @@ impl Tui {
                 )
             })
             .collect();
-        let height =
-            (dynamic.len() + input.len() + menu_height + 1).min(usize::from(size.height)) as u16;
+        let height = (dynamic.len() + input.len() + menu_height + status_height)
+            .min(usize::from(size.height)) as u16;
         let terminal = self.terminal.as_mut().unwrap();
         let area = terminal.get_frame().area();
         if area.height != height {
@@ -302,14 +375,15 @@ impl Tui {
                 Constraint::Min(1),
                 Constraint::Length(input.len().min(usize::from(u16::MAX)) as u16),
                 Constraint::Length(menu_height as u16),
-                Constraint::Length(1),
+                Constraint::Length(status_height as u16),
             ])
             .areas(frame.area());
             let offset = dynamic.len() - usize::from(content.height).min(dynamic.len());
             frame.render_widget(Paragraph::new(dynamic[offset..].to_vec()), content);
             let offset = input.len() - usize::from(prompt.height).min(input.len());
-            if self.accepting_input
+            if (self.accepting_input || !self.prompt.is_empty())
                 && self.image_menu.is_none()
+                && !self.queue_open
                 && prompt.width > 0
                 && prompt.height > 0
             {
@@ -322,12 +396,136 @@ impl Tui {
             }
             frame.render_widget(Paragraph::new(input[offset..].to_vec()), prompt);
             frame.render_widget(Paragraph::new(menu), dropdown);
-            frame.render_widget(
-                Paragraph::new(self.status.as_str()).style(Style::default().fg(Color::Green)),
-                status,
-            );
+            frame.render_widget(Paragraph::new(status_lines), status);
         })?;
         Ok(())
+    }
+
+    fn queue_menu_text(&self) -> String {
+        let list = self
+            .queued
+            .iter()
+            .enumerate()
+            .map(|(index, message)| format!("{}: {}", index + 1, message.text.replace('\n', " ")))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let list = if list.is_empty() { "empty" } else { &list };
+        format!(
+            "Queued:\n{list}\n> {}\nEnter: queue | Backspace: remove last | Esc: chat",
+            self.queue_input
+        )
+    }
+
+    pub fn key(&mut self, key: KeyEvent) -> anyhow::Result<TuiKey> {
+        if self.queue_open {
+            return self.queue_menu_key(key);
+        }
+        match (key.code, key.modifiers) {
+            (KeyCode::Char('c'), modifiers) if modifiers.contains(KeyModifiers::CONTROL) => {
+                return Ok(TuiKey::Interrupt);
+            }
+            (KeyCode::Char('q'), modifiers) if modifiers.contains(KeyModifiers::CONTROL) => {
+                if self.prompt.is_empty() {
+                    self.queue_open = true;
+                } else {
+                    self.queue_prompt(false);
+                }
+            }
+            (KeyCode::Char('t'), modifiers) if modifiers.contains(KeyModifiers::CONTROL) => {
+                if self.prompt.is_empty() {
+                } else if self.generating {
+                    self.steer.push_back(std::mem::take(&mut self.prompt));
+                } else {
+                    self.queue_prompt(true);
+                }
+            }
+            (KeyCode::Enter, modifiers) if modifiers.contains(KeyModifiers::SHIFT) => {
+                self.prompt.push('\n');
+            }
+            (KeyCode::Enter, _) if self.prompt.is_empty() => {
+                if !self.images.is_empty() {
+                    let images = std::mem::take(&mut self.images);
+                    self.queued
+                        .push_back(QueuedPrompt::new(String::new(), images));
+                    self.queue_paused = false;
+                } else if self.queue_paused && !self.queued.is_empty() {
+                    self.queue_paused = false;
+                }
+            }
+            (KeyCode::Enter, _) => {
+                self.queue_prompt(false);
+            }
+            (KeyCode::Backspace, _) => {
+                self.prompt.pop();
+            }
+            (KeyCode::Char(c), modifiers)
+                if modifiers.is_empty() || modifiers == KeyModifiers::SHIFT =>
+            {
+                self.prompt.push(c);
+            }
+            _ => {}
+        }
+        self.draw()?;
+        Ok(TuiKey::Continue)
+    }
+
+    fn queue_prompt(&mut self, literal: bool) {
+        let text = std::mem::take(&mut self.prompt);
+        let images = std::mem::take(&mut self.images);
+        let entry = QueuedPrompt {
+            text,
+            images,
+            literal,
+        };
+        if literal {
+            let index = self
+                .queued
+                .iter()
+                .take_while(|queued| queued.literal)
+                .count();
+            self.queued.insert(index, entry);
+        } else {
+            self.queued.push_back(entry);
+        }
+        self.queue_paused = false;
+    }
+
+    fn queue_menu_key(&mut self, key: KeyEvent) -> anyhow::Result<TuiKey> {
+        match (key.code, key.modifiers) {
+            (KeyCode::Char('c'), modifiers) if modifiers.contains(KeyModifiers::CONTROL) => {
+                self.queue_open = false;
+                self.queue_paused = true;
+                return Ok(TuiKey::Interrupt);
+            }
+            (KeyCode::Esc, _) => {
+                self.queue_open = false;
+                self.queue_input.clear();
+            }
+            (KeyCode::Char('q'), modifiers) if modifiers.contains(KeyModifiers::CONTROL) => {
+                self.queue_open = false;
+                self.queue_input.clear();
+            }
+            (KeyCode::Enter, _) => {
+                if !self.queue_input.is_empty() {
+                    let text = std::mem::take(&mut self.queue_input);
+                    self.queued.push_back(QueuedPrompt::new(text, Vec::new()));
+                    self.queue_paused = false;
+                }
+            }
+            (KeyCode::Backspace, _) => {
+                if self.queue_input.pop().is_none() {
+                    self.queued.pop_back();
+                }
+            }
+            (KeyCode::Char(c), modifiers)
+                if modifiers.is_empty() || modifiers == KeyModifiers::SHIFT =>
+            {
+                self.queue_input.push(c);
+            }
+            _ => {}
+        }
+        self.draw()?;
+        Ok(TuiKey::Continue)
     }
 
     pub fn recv<T>(&mut self, rx: &Receiver<T>) -> anyhow::Result<Option<T>> {
@@ -335,12 +533,7 @@ impl Tui {
             return Ok(rx.recv().ok());
         }
         loop {
-            if event::poll(Duration::ZERO)?
-                && let Event::Key(key) = event::read()?
-                && key.kind != KeyEventKind::Release
-                && key.code == KeyCode::Char('c')
-                && key.modifiers.contains(KeyModifiers::CONTROL)
-            {
+            if let TuiKey::Interrupt = self.poll_keys()? {
                 return Err(io::Error::from(io::ErrorKind::Interrupted).into());
             }
             match rx.recv_timeout(Duration::from_millis(50)) {
@@ -349,6 +542,39 @@ impl Tui {
                 Err(RecvTimeoutError::Timeout) => self.draw()?,
             }
         }
+    }
+
+    pub fn poll(&mut self) -> anyhow::Result<TuiKey> {
+        if self.terminal.is_none() {
+            return Ok(TuiKey::Continue);
+        }
+        self.poll_keys()
+    }
+
+    fn poll_keys(&mut self) -> anyhow::Result<TuiKey> {
+        loop {
+            if !event::poll(Duration::ZERO)? {
+                break;
+            }
+            match event::read()? {
+                Event::Key(key) if key.kind != KeyEventKind::Release => {
+                    if let TuiKey::Interrupt = self.key(key)? {
+                        return Ok(TuiKey::Interrupt);
+                    }
+                }
+                Event::Paste(text) => {
+                    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+                    if self.queue_open {
+                        self.queue_input.push_str(&text);
+                    } else {
+                        self.prompt.push_str(&text);
+                    }
+                    self.draw()?;
+                }
+                _ => {}
+            }
+        }
+        Ok(TuiKey::Continue)
     }
 
     pub fn run<T: Send + 'static>(

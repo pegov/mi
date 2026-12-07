@@ -40,7 +40,7 @@ use crate::{
     },
     skill::{Skill, format_skills, manually_invoke_skill, parse_skills},
     tool::{CodeMode, Tool, ToolHandle},
-    tui::Tui,
+    tui::{QueuedPrompt, Tui, TuiKey},
     xdg::{CompactionConfig, get_root_agents_md, load_system_prompt_preset, parse_config},
 };
 
@@ -103,6 +103,18 @@ fn draw_banner(text: &str) -> String {
 const SYSTEM_PROMPT: &str = "You are a coding agent operating inside mi, \
                             a minimal coding agent harness.";
 
+const STEER_OPEN: &str = "<steer>";
+const STEER_CLOSE: &str = "</steer>";
+
+const STEERING_INFO: &str = "A user message wrapped in <steer>...</steer> arrives mid-turn, \
+                             after tool results, while the task is unfinished. \
+                             It is an interjection, not a new task. \
+                             Answer it inline, then resume the work you already announced, \
+                             still in the same turn. \
+                             Do not end the turn to acknowledge an interjection \
+                             or to ask permission to continue. \
+                             Stop only when the work is done or the user says stop.";
+
 const SYSTEM_PROMPT_SKILLS_HOWTO: &str = "If the skill is not in the system prompt, \
                                           then it is not available for auto-discovery! \
                                           Do not try to find it! \
@@ -127,6 +139,7 @@ fn build_system_prompt(
     let mut prompt_parts = Vec::new();
     if !disable_default_system_prompt {
         prompt_parts.push(SYSTEM_PROMPT.to_owned());
+        prompt_parts.push(STEERING_INFO.to_owned());
     }
     for name in system_prompt_presets {
         let spp = load_system_prompt_preset(name)?;
@@ -214,6 +227,12 @@ fn update_status(
     }
 }
 
+fn is_interrupted(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|error| error.kind() == std::io::ErrorKind::Interrupted)
+}
+
 enum CompactionOutcome {
     Compacted { before: u64, after: u64 },
     Nothing,
@@ -237,9 +256,21 @@ fn compact(
     credits_gateway: Option<&str>,
 ) -> anyhow::Result<CompactionOutcome> {
     let result = (|| {
-        let Some(preparation) =
-            compaction::prepare(&chat.session, settings.keep_recent_tokens, mode)
-        else {
+        let protect_from = chat.session.steer_protect_from.filter(|&start| {
+            start <= chat.session.messages.len()
+                && !(start..chat.session.messages.len()).any(|index| {
+                    matches!(
+                        chat.session.messages.get(index),
+                        Some(chat::Message::Assistant(_))
+                    ) && !chat.session.is_omitted(index)
+                })
+        });
+        let Some(preparation) = compaction::prepare_protected(
+            &chat.session,
+            settings.keep_recent_tokens,
+            mode,
+            protect_from,
+        ) else {
             return Ok(CompactionOutcome::Nothing);
         };
 
@@ -310,6 +341,7 @@ fn compact(
                         .is_some_and(|error| error.kind() == std::io::ErrorKind::Interrupted) =>
                 {
                     session.pending_summaries.push(rx);
+                    tui.queue_paused = true;
                     return Ok(CompactionOutcome::Cancelled);
                 }
                 Err(error) => return Err(error),
@@ -389,14 +421,22 @@ fn compact(
         Ok(CompactionOutcome::Compacted { before, after })
     })();
     session.collect_summary_usage();
+    let mut credits_interrupted = false;
     if session.pending_summaries.is_empty()
         && let Some(gateway) = credits_gateway
-        && let Ok(Ok(credits)) = tui.run({
-            let gateway = gateway.to_owned();
-            move |_| credits::get_credits(&gateway)
-        })
     {
-        session.update(&credits);
+        let gateway = gateway.to_owned();
+        match tui.run(move |_| credits::get_credits(&gateway)) {
+            Ok(Ok(credits)) => session.update(&credits),
+            Err(error) if is_interrupted(&error) => {
+                credits_interrupted = true;
+                tui.queue_paused = true;
+            }
+            _ => {}
+        }
+    }
+    if credits_interrupted {
+        return Ok(CompactionOutcome::Cancelled);
     }
     result
 }
@@ -426,6 +466,7 @@ fn auto_compact(
     tool_tokens: u64,
     session: &mut credits::Session,
     credits_gateway: Option<&str>,
+    responded: bool,
 ) -> anyhow::Result<bool> {
     if !settings.enabled {
         return Ok(true);
@@ -434,7 +475,17 @@ fn auto_compact(
         return Ok(true);
     };
     let threshold = compaction::threshold(max_context, settings.compact_at_percent);
-    let estimated = session.estimate_context(chat.session.estimate_active_tokens() + tool_tokens);
+    let pending_steer_tokens = if responded {
+        tui.steer
+            .iter()
+            .map(|steer| compaction::estimate_text_tokens(steer) + 4)
+            .sum::<u64>()
+    } else {
+        0
+    };
+    let estimated = session.estimate_context(
+        chat.session.estimate_active_tokens() + tool_tokens + pending_steer_tokens,
+    );
     if estimated <= threshold {
         return Ok(true);
     }
@@ -457,11 +508,23 @@ fn auto_compact(
         outcome,
         CompactionOutcome::Cancelled | CompactionOutcome::Failed(_)
     ) {
+        tui.queue_paused = true;
         return Ok(false);
     }
-    let after = session.estimate_context(chat.session.estimate_active_tokens() + tool_tokens);
+    let pending_steer_tokens = if responded {
+        tui.steer
+            .iter()
+            .map(|steer| compaction::estimate_text_tokens(steer) + 4)
+            .sum::<u64>()
+    } else {
+        0
+    };
+    let after = session.estimate_context(
+        chat.session.estimate_active_tokens() + tool_tokens + pending_steer_tokens,
+    );
     if after > max_context {
         tui.write("Retained input, system prompt, tools, or summary still exceeds the context budget; reduce the input or retention settings before retrying\n")?;
+        tui.queue_paused = true;
         return Ok(false);
     }
     Ok(true)
@@ -654,17 +717,38 @@ fn run_chat(
     status!();
 
     loop {
-        let mut user_prompt = if let Some(ref prompt) = oneshot {
+        if let TuiKey::Interrupt = tui.poll()? {
+            tui.queue_paused = true;
+        }
+        let mut literal = false;
+        let mut queued_images = None;
+        let queued = if tui.queue_open || tui.queue_paused {
+            None
+        } else {
+            tui.queued.pop_front()
+        };
+        let mut user_prompt = if let Some(queued) = queued {
+            tui.write(&format!("> {}\n", queued.text))?;
+            prompt_history.push(queued.text.clone());
+            queued_images = Some(queued.images);
+            literal = queued.literal;
+            queued.text
+        } else if let Some(ref prompt) = oneshot {
             tui.write(&format!("> {prompt}\n"))?;
             prompt.to_owned()
         } else {
-            let mut prompt = String::new();
+            let mut prompt = std::mem::take(&mut tui.prompt);
             match handle_events(&mut tui, &mut prompt, &mut prompt_history)? {
                 HandleEventsAction::None => {}
+                HandleEventsAction::Queued => continue,
                 HandleEventsAction::Exit => return Ok(()),
             }
             prompt
         };
+        let has_images = queued_images
+            .as_ref()
+            .is_some_and(|images| !images.is_empty())
+            || !tui.images.is_empty();
 
         status!();
         let prompt = user_prompt.trim();
@@ -672,7 +756,7 @@ fn run_chat(
             .split_once(char::is_whitespace)
             .unwrap_or((prompt, ""));
         let arg = arg.trim();
-        if matches!(word, "/model" | "/m") {
+        if !literal && matches!(word, "/model" | "/m") {
             if let Some(model) = opts.model {
                 tui.write(&format!("Model is fixed to {model}.\n"))?;
                 if oneshot.is_some() {
@@ -711,7 +795,12 @@ fn run_chat(
                                 new_model.model(),
                             ))?;
                         }
-                        Err(error) => tui.write(&format!("failed to change model: {error}\n"))?,
+                        Err(error) => {
+                            if is_interrupted(&error) {
+                                tui.queue_paused = true;
+                            }
+                            tui.write(&format!("failed to change model: {error}\n"))?
+                        }
                     }
                 }
                 Err(_) => tui.write(&format!("unknown model: {arg}\n"))?,
@@ -721,7 +810,7 @@ fn run_chat(
             }
             continue;
         }
-        if matches!(word, "/reasoning" | "/r") {
+        if !literal && matches!(word, "/reasoning" | "/r") {
             let reasoning = if opts.opencode {
                 OpenCodeReasoning::from_str(arg, true).map(|level| level.as_str())
             } else {
@@ -741,7 +830,7 @@ fn run_chat(
             }
             continue;
         }
-        if matches!(word, "/show-reasoning" | "/sr") {
+        if !literal && matches!(word, "/show-reasoning" | "/sr") {
             show_reasoning = !show_reasoning;
             tui.write(&format!("show-reasoning: {show_reasoning}\n"))?;
             if oneshot.is_some() {
@@ -749,7 +838,7 @@ fn run_chat(
             }
             continue;
         }
-        if matches!(word, "/show-tool-output" | "/sto") {
+        if !literal && matches!(word, "/show-tool-output" | "/sto") {
             show_tool_output = !show_tool_output;
             tui.write(&format!("show-tool-output: {show_tool_output}\n"))?;
             if oneshot.is_some() {
@@ -757,7 +846,7 @@ fn run_chat(
             }
             continue;
         }
-        if user_prompt.trim() == "/new" {
+        if !literal && user_prompt.trim() == "/new" {
             chat.session = chat::Session::new_system(&system_prompt);
             if opts.opencode {
                 chat.session.opencode_session = Some(uuid::Uuid::new_v4().to_string());
@@ -778,10 +867,13 @@ fn run_chat(
             }
             continue;
         }
-        if user_prompt.is_empty() && tui.images.is_empty() {
-            break;
+        if user_prompt.is_empty() && !has_images {
+            if tui.queued.is_empty() {
+                break;
+            }
+            continue;
         }
-        if let Some(instructions) = compact_instructions(&user_prompt) {
+        if !literal && let Some(instructions) = compact_instructions(&user_prompt) {
             tui.accepting_input = false;
             let outcome = compact(
                 &mut chat,
@@ -798,23 +890,43 @@ fn run_chat(
                 credits_gateway,
             )?;
             report_compaction(&mut tui, &outcome)?;
+            if matches!(
+                outcome,
+                CompactionOutcome::Cancelled | CompactionOutcome::Failed(_)
+            ) {
+                tui.queue_paused = true;
+            }
             status!();
             if oneshot.is_some() {
                 break;
             }
             continue;
         }
-        apply_skill(&skills, &mut user_prompt, &mut tui)?;
+        let original_prompt = user_prompt.clone();
+        if !literal {
+            apply_skill(&skills, &mut user_prompt, &mut tui)?;
+        }
         let mut message = chat::SimpleMessage::new(&user_prompt);
-        message.images = std::mem::take(&mut tui.images);
+        message.images = match queued_images {
+            Some(images) => images,
+            None => std::mem::take(&mut tui.images),
+        };
         if !message.images.is_empty() {
             tui.write(&format!("[{} image(s) attached]\n", message.images.len()))?;
         }
         chat.session.messages.push(chat::Message::User(message));
+        let prompt_index = chat.session.messages.len() - 1;
 
+        let mut request_sent = false;
+        let mut injected_steers = 0usize;
+        tui.generating = true;
         let generation = (|| -> anyhow::Result<()> {
             let mut recovery_used = false;
+            let mut responded = false;
             loop {
+                if let TuiKey::Interrupt = tui.poll()? {
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+                }
                 if !auto_compact(
                     &mut chat,
                     &client,
@@ -826,8 +938,30 @@ fn run_chat(
                     tool_tokens,
                     &mut session,
                     credits_gateway,
+                    responded,
                 )? {
                     break;
+                }
+                if let TuiKey::Interrupt = tui.poll()? {
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+                }
+                if responded && !tui.steer.is_empty() {
+                    let steers = std::mem::take(&mut tui.steer);
+                    injected_steers = steers.len();
+                    chat.session.steer_protect_from = Some(chat.session.messages.len());
+                    for steer in steers {
+                        tui.write(&format!("> {steer}\n"))?;
+                        prompt_history.push(steer.clone());
+                        chat.session
+                            .messages
+                            .push(chat::Message::User(chat::SimpleMessage::new(&format!(
+                                "{STEER_OPEN}{steer}{STEER_CLOSE}"
+                            ))));
+                    }
+                    responded = false;
+                    status!();
+                    chat.save_session()?;
+                    continue;
                 }
                 status!();
                 tui.accepting_input = false;
@@ -841,6 +975,7 @@ fn run_chat(
                     .request(&client, responses_url)
                     .json(&payload)
                     .build()?;
+                request_sent = true;
                 let thread_client = client.clone();
                 let (tx, rx) = mpsc::channel();
                 thread::spawn(move || {
@@ -886,6 +1021,7 @@ fn run_chat(
                             status!();
                             continue;
                         }
+                        tui.queue_paused = true;
                         return Ok(());
                     }
                     anyhow::bail!("API {status} error: {body}");
@@ -1016,11 +1152,13 @@ fn run_chat(
                     tui.print(printer::Mode::Content, rest)?;
                     streamed_text = text;
                 }
-
                 if let Some(credits_gateway) = credits_gateway {
                     let gateway = credits_gateway.to_owned();
-                    let credits = tui.run(move |_| credits::get_credits(&gateway))??;
-                    session.update(&credits);
+                    match tui.run(move |_| credits::get_credits(&gateway)) {
+                        Ok(Ok(credits)) => session.update(&credits),
+                        Err(error) if is_interrupted(&error) => tui.queue_paused = true,
+                        _ => {}
+                    }
                 }
 
                 status!();
@@ -1058,6 +1196,7 @@ fn run_chat(
                             status!();
                             continue;
                         }
+                        tui.queue_paused = true;
                         return Ok(());
                     }
                     anyhow::bail!("API error: {message}");
@@ -1069,6 +1208,10 @@ fn run_chat(
                 } else {
                     chat.assistant_message(items)?
                 };
+                if !truncated {
+                    injected_steers = 0;
+                    chat.session.steer_protect_from = None;
+                }
                 let mut tools = Vec::with_capacity(assistant_message.tool_calls().len());
                 for tool_call in assistant_message.tool_calls() {
                     tui.activity = Some("Tool-calling");
@@ -1133,6 +1276,7 @@ fn run_chat(
                         tui.write(
                             "Response was truncated and compaction already made one attempt\n",
                         )?;
+                        tui.queue_paused = true;
                         break;
                     }
                     let outcome = compact(
@@ -1155,29 +1299,116 @@ fn run_chat(
                         status!();
                         continue;
                     }
+                    tui.queue_paused = true;
                     chat.save_session()?;
                     break;
                 }
 
-                if !has_tools {
+                responded = true;
+
+                if let TuiKey::Interrupt = tui.poll()? {
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+                }
+                if !has_tools && tui.steer.is_empty() {
                     break;
                 }
             }
 
             Ok(())
         })();
+        tui.generating = false;
+
+        let mut session_trimmed = false;
+        let mut restored_prompt = false;
+        if !request_sent && oneshot.is_none() {
+            let removable = chat.session.messages.len() == prompt_index + 1
+                && chat.session.can_trim_tail(prompt_index)
+                && matches!(
+                    chat.session.messages.get(prompt_index),
+                    Some(chat::Message::User(_))
+                );
+            if removable && let Some(chat::Message::User(message)) = chat.session.messages.pop() {
+                chat.session.trim_tail(prompt_index);
+                tui.queued.push_front(QueuedPrompt {
+                    text: original_prompt,
+                    images: message.images,
+                    literal,
+                });
+                tui.queue_paused = true;
+                session_trimmed = true;
+                restored_prompt = true;
+            }
+        }
+
+        if injected_steers > 0 {
+            let count = injected_steers.min(chat.session.messages.len());
+            let start = chat.session.messages.len() - count;
+            if count > 0
+                && chat.session.can_trim_tail(start)
+                && chat.session.messages[start..]
+                    .iter()
+                    .all(|message| matches!(message, chat::Message::User(_)))
+            {
+                let mut rolled_back = Vec::new();
+                for message in chat.session.messages.split_off(start) {
+                    if let chat::Message::User(user) = message {
+                        let content = user.content();
+                        rolled_back.push(
+                            content
+                                .strip_prefix(STEER_OPEN)
+                                .and_then(|steer| steer.strip_suffix(STEER_CLOSE))
+                                .unwrap_or(content)
+                                .to_owned(),
+                        );
+                    }
+                }
+                chat.session.trim_tail(start);
+                chat.session.steer_protect_from = None;
+                for steer in rolled_back.into_iter().rev() {
+                    tui.steer.push_front(steer);
+                }
+                session_trimmed = true;
+            }
+        }
+        if session_trimmed && let Err(error) = chat.save_session() {
+            let _ = tui.write(&format!("failed to save session: {error}\n"));
+        }
+
         status!();
         if let Err(error) = generation {
-            if error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|error| error.kind() == std::io::ErrorKind::Interrupted)
-            {
+            if is_interrupted(&error) {
                 tui.activity = None;
                 tui.finish()?;
                 tui.write("Interrupted\n")?;
-                chat.save_session()?;
-            } else {
+                tui.queue_paused = true;
+                if let Err(error) = chat.save_session() {
+                    let _ = tui.write(&format!("failed to save session: {error}\n"));
+                }
+            } else if oneshot.is_some() {
                 return Err(error);
+            } else {
+                tui.activity = None;
+                tui.finish()?;
+                tui.write(&format!("Error: {error}\n"))?;
+                tui.queue_paused = true;
+            }
+        }
+        if !tui.steer.is_empty() {
+            let index = if restored_prompt {
+                1 + tui
+                    .queued
+                    .iter()
+                    .skip(1)
+                    .take_while(|queued| queued.literal)
+                    .count()
+            } else {
+                tui.queued
+                    .iter()
+                    .take_while(|queued| queued.literal)
+                    .count()
+            };
+            for steer in std::mem::take(&mut tui.steer).into_iter().rev() {
+                tui.queued.insert(index, QueuedPrompt::literal(steer));
             }
         }
         tui.activity = None;

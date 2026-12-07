@@ -297,6 +297,7 @@ impl Chat {
                 compactions: vec![],
                 omitted: vec![],
                 opencode_session: None,
+                steer_protect_from: None,
                 codemode_store: CodeModeStore::new(),
             }
         } else {
@@ -318,16 +319,37 @@ pub struct Session {
     pub omitted: Vec<(usize, usize)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencode_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steer_protect_from: Option<usize>,
     #[serde(default, skip_serializing_if = "CodeModeStore::is_empty")]
     pub codemode_store: CodeModeStore,
 }
 
 impl Session {
+    pub fn can_trim_tail(&self, start: usize) -> bool {
+        self.omitted.last().is_none_or(|&(_, end)| end <= start)
+            && self
+                .compactions
+                .last()
+                .is_none_or(|compaction| compaction.first_kept_message_index <= start)
+    }
+
+    pub fn trim_tail(&mut self, start: usize) {
+        for compaction in &mut self.compactions {
+            compaction.message_count_at_compaction =
+                compaction.message_count_at_compaction.min(start);
+        }
+        if self.steer_protect_from.is_some_and(|from| from > start) {
+            self.steer_protect_from = None;
+        }
+    }
+
     pub fn new_system(system: &str) -> Self {
         Self {
             version: SESSION_VERSION,
             messages: vec![Message::System(SimpleMessage::new(system))],
             compactions: vec![],
+            steer_protect_from: None,
             omitted: vec![],
             opencode_session: None,
             codemode_store: CodeModeStore::new(),

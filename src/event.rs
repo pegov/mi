@@ -6,7 +6,12 @@ use crossterm::{
     terminal::{disable_raw_mode, enable_raw_mode},
 };
 
-use crate::{copy::copy_user_prompt_to_clipboard, image::parse_paste, tui::Tui, xdg::open_editor};
+use crate::{
+    copy::copy_user_prompt_to_clipboard,
+    image::parse_paste,
+    tui::{QueuedPrompt, Tui, TuiKey},
+    xdg::open_editor,
+};
 
 const MAX_IMAGE_PASTE_MIB: usize = 28;
 const MAX_IMAGE_PASTE: usize = MAX_IMAGE_PASTE_MIB * 1024 * 1024;
@@ -14,6 +19,7 @@ const MAX_IMAGES: usize = 8;
 
 pub enum HandleEventsAction {
     None,
+    Queued,
     Exit,
 }
 
@@ -33,6 +39,18 @@ pub fn handle_events(
     loop {
         match event::read()? {
             Event::Key(key) if key.kind != KeyEventKind::Release => {
+                if tui.queue_open {
+                    if let TuiKey::Interrupt = tui.key(key)? {
+                        tui.queue_open = false;
+                        tui.queue_paused = true;
+                        tui.draw()?;
+                        continue;
+                    }
+                    if !tui.queue_open && !tui.queued.is_empty() && !tui.queue_paused {
+                        return Ok(HandleEventsAction::Queued);
+                    }
+                    continue;
+                }
                 let code = match key.code {
                     KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                         KeyCode::Up
@@ -77,6 +95,35 @@ pub fn handle_events(
                         terminal.clear()?;
                         *user_prompt = result?;
                     }
+                    (KeyCode::Char(c @ ('q' | 't')), modifiers)
+                        if modifiers.contains(KeyModifiers::CONTROL) =>
+                    {
+                        if user_prompt.is_empty() {
+                            tui.queue_open = true;
+                            tui.draw()?;
+                        } else {
+                            let text = std::mem::take(user_prompt);
+                            let images = std::mem::take(&mut tui.images);
+                            let entry = QueuedPrompt {
+                                text,
+                                images,
+                                literal: c == 't',
+                            };
+                            if entry.literal {
+                                let index = tui
+                                    .queued
+                                    .iter()
+                                    .take_while(|queued| queued.literal)
+                                    .count();
+                                tui.queued.insert(index, entry);
+                            } else {
+                                tui.queued.push_back(entry);
+                            }
+                            tui.prompt.clear();
+                            tui.queue_paused = false;
+                            return Ok(HandleEventsAction::Queued);
+                        }
+                    }
                     (KeyCode::Enter, modifiers) if modifiers.contains(KeyModifiers::SHIFT) => {
                         user_prompt.push('\n');
                     }
@@ -116,6 +163,11 @@ pub fn handle_events(
                         }
                     }
                     (KeyCode::Enter, _) => {
+                        tui.queue_paused = false;
+                        if user_prompt.is_empty() && tui.images.is_empty() && !tui.queued.is_empty()
+                        {
+                            return Ok(HandleEventsAction::Queued);
+                        }
                         if !user_prompt.is_empty() {
                             history.push(user_prompt.clone());
                         }
@@ -134,6 +186,11 @@ pub fn handle_events(
                     }
                     _ => {}
                 }
+            }
+            Event::Paste(text) if tui.queue_open => {
+                tui.queue_input
+                    .push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+                tui.draw()?;
             }
             Event::Paste(text) => {
                 user_prompt.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"))

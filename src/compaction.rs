@@ -86,6 +86,15 @@ pub enum Mode {
 }
 
 pub fn prepare(session: &Session, keep_recent_tokens: u64, mode: Mode) -> Option<Preparation> {
+    prepare_protected(session, keep_recent_tokens, mode, None)
+}
+
+pub fn prepare_protected(
+    session: &Session,
+    keep_recent_tokens: u64,
+    mode: Mode,
+    protect_from: Option<usize>,
+) -> Option<Preparation> {
     let keep_recent_tokens = if mode == Mode::Recovery {
         0
     } else {
@@ -157,7 +166,7 @@ pub fn prepare(session: &Session, keep_recent_tokens: u64, mode: Mode) -> Option
         }
     };
 
-    let cut = cut.min(cut_limit);
+    let cut = cut.min(cut_limit).min(protect_from.unwrap_or(usize::MAX));
     if cut <= first_kept_prev || cut > session.messages.len() {
         return None;
     }
