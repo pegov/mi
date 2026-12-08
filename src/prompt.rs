@@ -1,4 +1,5 @@
 use crate::{
+    compaction,
     skill::{Skill, format_skills},
     xdg::{get_root_agents_md, load_system_prompt_preset},
 };
@@ -43,7 +44,7 @@ pub fn build_system_prompt(
     disable_default_system_prompt: bool,
     ignore_root_agents_md: bool,
     skills: &[Skill],
-) -> anyhow::Result<String> {
+) -> anyhow::Result<(String, u64)> {
     let mut prompt_parts = Vec::new();
     if !disable_default_system_prompt {
         prompt_parts.push(SYSTEM_PROMPT.to_owned());
@@ -62,14 +63,17 @@ pub fn build_system_prompt(
         }
         skills_to_prompt.push(skill.clone());
     }
+    let mut skills_tokens = 0;
     if !skills_to_prompt.is_empty() {
+        let skills_block = format!(
+            "{}\n{SYSTEM_PROMPT_SKILLS_HOWTO}",
+            format_skills(&skills_to_prompt)
+        );
+        skills_tokens = compaction::estimate_text_tokens(&skills_block);
         if !system_prompt.is_empty() {
             system_prompt.push_str("\n\n");
         }
-        system_prompt.push_str(&format_skills(&skills_to_prompt));
-
-        system_prompt.push('\n');
-        system_prompt.push_str(SYSTEM_PROMPT_SKILLS_HOWTO);
+        system_prompt.push_str(&skills_block);
     }
 
     if !ignore_root_agents_md && let Some(agents_md) = get_root_agents_md()? {
@@ -82,5 +86,5 @@ pub fn build_system_prompt(
         ));
     }
 
-    Ok(system_prompt)
+    Ok((system_prompt, skills_tokens))
 }

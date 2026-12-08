@@ -62,7 +62,7 @@ impl Skill {
         Ok(Skill::new(skill_parsed, dir_path.to_owned()))
     }
 
-    fn format(&self) -> String {
+    pub fn format(&self) -> String {
         format!(
             "- [{}] {}: {}",
             self.base_path.to_string_lossy(),

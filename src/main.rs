@@ -182,7 +182,7 @@ fn run_chat(
     let mut cursor = Cursor::new(max_context);
 
     let skills = parse_skills()?;
-    let mut system_prompt = build_system_prompt(
+    let (mut system_prompt, skills_tokens) = build_system_prompt(
         system_prompt_presets,
         disable_default_system_prompt,
         ignore_root_agents_md,
@@ -245,6 +245,49 @@ fn run_chat(
     }));
 
     tui.write(&draw_banner("NEW SESSION STARTED"))?;
+    let system_prompt_tokens = compaction::estimate_text_tokens(&system_prompt) - skills_tokens;
+    let mut rows = vec![
+        (2, "system prompt".to_owned(), system_prompt_tokens),
+        (2, "skills".to_owned(), skills_tokens),
+    ];
+    rows.extend(
+        skills
+            .iter()
+            .filter(|skill| !skill.disable_model_invocation)
+            .map(|skill| {
+                (
+                    4,
+                    skill.name.clone(),
+                    compaction::estimate_text_tokens(&skill.format()),
+                )
+            }),
+    );
+    rows.push((2, "tools".to_owned(), tool_tokens));
+    rows.extend(tool_registry.defs.iter().map(|def| {
+        (
+            4,
+            def["name"].as_str().unwrap_or_default().to_owned(),
+            compaction::estimate_tools_tokens(std::slice::from_ref(def)),
+        )
+    }));
+    rows.push((
+        2,
+        "total".to_owned(),
+        system_prompt_tokens + skills_tokens + tool_tokens,
+    ));
+    let label_width = rows
+        .iter()
+        .map(|(_, label, _)| label.len())
+        .max()
+        .unwrap_or(0);
+    let mut context_report = String::from("Context tokens:\n");
+    for (indent, label, tokens) in &rows {
+        context_report.push_str(&format!(
+            "{}{label:<label_width$}{tokens:>6}\n",
+            " ".repeat(*indent)
+        ));
+    }
+    tui.write(&context_report)?;
     let mut providers = (!opts.opencode).then(|| model.provider());
     let mut model_modalities = None;
     if let Some(url) = &opts.models_url {
