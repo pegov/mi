@@ -177,28 +177,28 @@ pub enum Command {
 
 #[derive(Clone, Debug, ValueEnum)]
 pub enum ImageModel {
-    #[value(name = "bytedance-seed/seedream-4.5", help = "seed")]
-    Seedream45,
+    #[value(name = "bytedance-seed/seedream-5-5", help = "seed")]
+    Seedream55,
     #[value(name = "microsoft/mai-image-2.7-flash", help = "azure")]
     MaiImage27Flash,
-    #[value(name = "google/gemini-nano-banana-2.1", help = "google-ai-studio")]
-    GeminiNanoBanana21,
+    #[value(name = "google/gemini-nano-banana-3", help = "google-ai-studio")]
+    GeminiNanoBanana3,
 }
 
 impl ImageModel {
     pub fn model(&self) -> &'static str {
         match *self {
-            Self::Seedream45 => "bytedance-seed/seedream-4.5",
+            Self::Seedream55 => "bytedance-seed/seedream-5-5",
             Self::MaiImage27Flash => "microsoft/mai-image-2.7-flash",
-            Self::GeminiNanoBanana21 => "google/gemini-nano-banana-2.1",
+            Self::GeminiNanoBanana3 => "google/gemini-nano-banana-3",
         }
     }
 
     pub fn provider(&self) -> &'static str {
         match self {
-            Self::Seedream45 => "seed",
+            Self::Seedream55 => "seed",
             Self::MaiImage27Flash => "azure",
-            Self::GeminiNanoBanana21 => "google-ai-studio",
+            Self::GeminiNanoBanana3 => "google-ai-studio",
         }
     }
 }
