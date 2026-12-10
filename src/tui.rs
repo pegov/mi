@@ -25,10 +25,11 @@ use ratatui::{
 };
 
 use crate::{
-    chan::SPINNER,
     cmd::{OpenCodeReasoning, OpenRouterModel, OpenRouterReasoning},
     printer::Mode,
 };
+
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 pub struct Tui {
     pub terminal: Option<DefaultTerminal>,

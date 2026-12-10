@@ -153,7 +153,6 @@ pub enum Command {
         #[arg(long, num_args = 1..)]
         input_reference_path: Vec<String>,
     },
-    Chan,
     Jev,
     #[command(name = "mcp-http-server")]
     McpHttpServer,

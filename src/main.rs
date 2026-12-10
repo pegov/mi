@@ -9,7 +9,6 @@ use std::{
 use clap::{Parser, ValueEnum};
 use crossterm::{ExecutableCommand, event::DisableBracketedPaste, terminal::disable_raw_mode};
 
-mod chan;
 mod chat;
 mod cmd;
 mod compact;
@@ -1432,7 +1431,6 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 &input_reference_path,
             )?;
         }
-        cmd::Command::Chan => chan::chan()?,
         cmd::Command::Jev => {
             let url = config.jev.url;
             jev::jev(&url)?;
