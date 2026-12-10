@@ -30,7 +30,7 @@ mod tui;
 mod xdg;
 
 use crate::{
-    cmd::{Cli, OpenCodeModel, OpenCodeReasoning, OpenRouterModel, OpenRouterReasoning},
+    cmd::{Cli, OpenCodeReasoning, OpenRouterModel, OpenRouterReasoning},
     compact::{CompactionOutcome, auto_compact, compact, is_interrupted, report_compaction},
     event::{HandleEventsAction, handle_events},
     mcp::{echo_server::echo_mcp_server, http_server::mcp_http_server, sync::SyncMcpClient},
@@ -1230,13 +1230,7 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 .base_url;
             let base_url = format!("{}/inference/go/openai/v1", base_url.trim_end_matches('/'));
             let responses_url = format!("{base_url}/responses");
-            let model = match model {
-                OpenCodeModel::DeepSeekFlash => "deepseek-v4.1-flash",
-                OpenCodeModel::Glm => "glm-5.3",
-                OpenCodeModel::Kimi => "kimi-k3.1-pro",
-                OpenCodeModel::Luna => "gpt-6-luna",
-                OpenCodeModel::Qwen4 => "qwen4-max",
-            };
+            let model = model.model();
             let reasoning = match reasoning {
                 Some(level) => level,
                 None => profile

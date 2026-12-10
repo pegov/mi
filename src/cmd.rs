@@ -74,6 +74,18 @@ pub enum OpenCodeModel {
     Qwen4,
 }
 
+impl OpenCodeModel {
+    pub fn model(&self) -> &'static str {
+        match self {
+            Self::DeepSeekFlash => "deepseek-v4.1-flash",
+            Self::Glm => "glm-5.3",
+            Self::Kimi => "kimi-k3.1-pro",
+            Self::Luna => "gpt-6-luna",
+            Self::Qwen4 => "qwen4-max",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, ValueEnum)]
 pub enum OpenCodeReasoning {
     None,
