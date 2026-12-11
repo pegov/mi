@@ -45,46 +45,34 @@ pub fn build_system_prompt(
     ignore_root_agents_md: bool,
     skills: &[Skill],
 ) -> anyhow::Result<(String, u64)> {
-    let mut prompt_parts = Vec::new();
+    let mut parts = Vec::new();
     if !disable_default_system_prompt {
-        prompt_parts.push(SYSTEM_PROMPT.to_owned());
-        prompt_parts.push(STEERING_INFO.to_owned());
+        parts.push(SYSTEM_PROMPT.to_owned());
+        parts.push(STEERING_INFO.to_owned());
     }
     for name in system_prompt_presets {
-        let spp = load_system_prompt_preset(name)?;
-        prompt_parts.push(spp.trim_end_matches("\n").to_owned());
+        let preset = load_system_prompt_preset(name)?;
+        parts.push(preset.trim_end_matches('\n').to_owned());
     }
-    let mut system_prompt = prompt_parts.join("\n\n");
 
-    let mut skills_to_prompt = Vec::with_capacity(skills.len());
-    for skill in skills.iter() {
-        if skill.disable_model_invocation {
-            continue;
-        }
-        skills_to_prompt.push(skill.clone());
-    }
-    let mut skills_tokens = 0;
-    if !skills_to_prompt.is_empty() {
-        let skills_block = format!(
-            "{}\n{SYSTEM_PROMPT_SKILLS_HOWTO}",
-            format_skills(&skills_to_prompt)
-        );
-        skills_tokens = compaction::estimate_text_tokens(&skills_block);
-        if !system_prompt.is_empty() {
-            system_prompt.push_str("\n\n");
-        }
-        system_prompt.push_str(&skills_block);
-    }
+    let skills: Vec<Skill> = skills
+        .iter()
+        .filter(|s| !s.disable_model_invocation)
+        .cloned()
+        .collect();
+    let skills_block = (!skills.is_empty())
+        .then(|| format!("{}\n{SYSTEM_PROMPT_SKILLS_HOWTO}", format_skills(&skills)));
+    let skills_tokens = skills_block
+        .as_deref()
+        .map_or(0, compaction::estimate_text_tokens);
+    parts.extend(skills_block);
 
     if !ignore_root_agents_md && let Some(agents_md) = get_root_agents_md()? {
-        if !system_prompt.is_empty() {
-            system_prompt.push_str("\n\n");
-        }
-        system_prompt.push_str(&format!(
+        parts.push(format!(
             "Project-specific instructions and guidelines:\n\n\
              <project_instructions path=\"AGENTS.md\">\n{agents_md}\n</project_instructions>"
         ));
     }
 
-    Ok((system_prompt, skills_tokens))
+    Ok((parts.join("\n\n"), skills_tokens))
 }
