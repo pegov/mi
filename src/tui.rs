@@ -94,6 +94,18 @@ impl QueuedPrompt {
     }
 }
 
+pub fn format_elapsed(elapsed: Duration) -> String {
+    let secs = elapsed.as_secs();
+    let (hours, minutes, seconds) = (secs / 3600, secs % 3600 / 60, secs % 60);
+    if hours > 0 {
+        format!("{hours}h {minutes:02}m {seconds:02}s")
+    } else if minutes > 0 {
+        format!("{minutes}m {seconds:02}s")
+    } else {
+        format!("{seconds}s")
+    }
+}
+
 fn wrap_lines(
     text: &str,
     width: u16,
@@ -309,7 +321,7 @@ impl Tui {
             )
         };
         let status = match self.query_started {
-            Some(started) => format!("{:.1}s | {}", started.elapsed().as_secs_f64(), self.status),
+            Some(started) => format!("{} | {}", format_elapsed(started.elapsed()), self.status),
             None => self.status.clone(),
         };
         let mut status_lines = vec![Line::styled(status, Style::default().fg(Color::Green))];

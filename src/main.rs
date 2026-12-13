@@ -40,7 +40,7 @@ use crate::{
     responses::{Event, FunctionOutput, ItemKind, Response, Status},
     skill::{Skill, manually_invoke_skill, parse_skills},
     tool::{CodeMode, Tool, ToolHandle},
-    tui::{QueuedPrompt, Tui, TuiKey},
+    tui::{QueuedPrompt, Tui, TuiKey, format_elapsed},
     xdg::{CompactionConfig, parse_config},
 };
 
@@ -1089,7 +1089,7 @@ fn run_chat(
         }
         tui.activity = None;
         if request_sent {
-            tui.write_faint(&format!("[QUERY] {:.1}s\n", query_elapsed.as_secs_f64()))?;
+            tui.write_faint(&format!("[QUERY] {}\n", format_elapsed(query_elapsed)))?;
         }
         if oneshot.is_some() {
             break;
