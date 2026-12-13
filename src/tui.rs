@@ -1,5 +1,5 @@
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     io::{self, Write},
     sync::{
         Arc,
@@ -48,14 +48,21 @@ pub struct Tui {
     pub commands: Vec<(String, String)>,
     pub model_switching: bool,
     pub opencode: bool,
+    pub unmerge_tools: bool,
     pub command_selection: usize,
     pub commands_dismissed: bool,
     started: Instant,
     buffer: String,
+    tool_calls: Option<ToolCalls>,
     line_open: bool,
     mode: Mode,
     style: Style,
     code_delimiter: usize,
+}
+
+struct ToolCalls {
+    counts: BTreeMap<String, usize>,
+    summary: Line<'static>,
 }
 
 pub enum TuiKey {
@@ -192,16 +199,19 @@ impl Tui {
                 ("/compact", "Compact conversation context"),
                 ("/show-reasoning", "Toggle reasoning output (/sr)"),
                 ("/show-tool-output", "Toggle tool output (/sto)"),
+                ("/unmerge-tools", "Toggle separate tool calls (/unmt)"),
             ]
             .into_iter()
             .map(|(name, description)| (name.to_owned(), description.to_owned()))
             .collect(),
             model_switching: false,
             opencode: false,
+            unmerge_tools: false,
             command_selection: 0,
             commands_dismissed: false,
             started: Instant::now(),
             buffer: String::new(),
+            tool_calls: None,
             line_open: false,
             mode: Mode::None,
             style: Style::default(),
@@ -288,12 +298,16 @@ impl Tui {
         };
         let input = wrap_lines(&text, size.width, style, None);
         let mut code_delimiter = self.code_delimiter;
-        let dynamic = wrap_lines(
-            &self.buffer,
-            size.width,
-            self.style,
-            (self.mode == Mode::Content).then_some(&mut code_delimiter),
-        );
+        let dynamic = if let Some(calls) = &self.tool_calls {
+            vec![calls.summary.clone()]
+        } else {
+            wrap_lines(
+                &self.buffer,
+                size.width,
+                self.style,
+                (self.mode == Mode::Content).then_some(&mut code_delimiter),
+            )
+        };
         let mut status_lines = vec![Line::styled(
             self.status.clone(),
             Style::default().fg(Color::Green),
@@ -607,6 +621,9 @@ impl Tui {
         io::stdout().sync_update(|_| {
             let terminal = self.terminal.as_mut().unwrap();
             terminal.autoresize()?;
+            if let Some(calls) = self.tool_calls.take() {
+                terminal.insert_before(1, |buf| calls.summary.render(buf.area, buf))?;
+            }
             for part in text.split_inclusive('\n') {
                 if let Some(line) = part.strip_suffix('\n') {
                     self.buffer.push_str(line);
@@ -630,7 +647,7 @@ impl Tui {
         })?
     }
 
-    pub fn flush(&mut self) -> anyhow::Result<()> {
+    fn flush(&mut self) -> anyhow::Result<()> {
         if self.line_open || !self.buffer.is_empty() {
             self.write("\n")?;
         }
@@ -638,6 +655,9 @@ impl Tui {
     }
 
     pub fn print(&mut self, mode: Mode, text: &str) -> anyhow::Result<()> {
+        if text.is_empty() {
+            return Ok(());
+        }
         if mode != self.mode {
             self.flush()?;
             self.style = if mode == Mode::Reasoning {
@@ -656,6 +676,36 @@ impl Tui {
         self.code_delimiter = 0;
         self.mode = Mode::None;
         self.style = Style::default();
+        if self.tool_calls.is_some() {
+            self.write("")
+        } else {
+            self.draw()
+        }
+    }
+
+    pub fn tool_call(&mut self, name: &str, args: &str) -> anyhow::Result<()> {
+        if self.unmerge_tools || self.terminal.is_none() {
+            return self.tool(name, args);
+        }
+
+        let style = Style::default().fg(Color::Indexed(37));
+        if let Some(calls) = &mut self.tool_calls {
+            *calls.counts.entry(name.to_owned()).or_default() += 1;
+            let summary = calls
+                .counts
+                .iter()
+                .map(|(name, count)| format!("[{name}] {count}"))
+                .collect::<Vec<_>>()
+                .join(" | ");
+            calls.summary = Line::styled(summary, style);
+        } else {
+            self.finish()?;
+            let args = args.replace(['\n', '\r', '\t'], " ");
+            self.tool_calls = Some(ToolCalls {
+                counts: BTreeMap::from([(name.to_owned(), 1)]),
+                summary: Line::styled(format!("[{name}] {args}"), style),
+            });
+        }
         self.draw()
     }
 

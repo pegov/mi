@@ -104,6 +104,7 @@ struct ChatOptions {
     oneshot: Option<String>,
     show_reasoning: bool,
     show_tool_output: bool,
+    unmerge_tools: bool,
     models_url: Option<String>,
     search_base_url: Option<String>,
     image_tool: bool,
@@ -229,6 +230,7 @@ fn run_chat(
 
     tui.model_switching = opts.model.is_none();
     tui.opencode = opts.opencode;
+    tui.unmerge_tools = opts.unmerge_tools;
     tui.commands.extend(skills.iter().map(|skill| {
         let mut description = skill
             .description
@@ -499,6 +501,14 @@ fn run_chat(
         if !literal && matches!(word, "/show-tool-output" | "/sto") {
             show_tool_output = !show_tool_output;
             tui.write(&format!("show-tool-output: {show_tool_output}\n"))?;
+            if oneshot.is_some() {
+                break;
+            }
+            continue;
+        }
+        if !literal && matches!(word, "/unmerge-tools" | "/unmt") {
+            tui.unmerge_tools = !tui.unmerge_tools;
+            tui.write(&format!("unmerge-tools: {}\n", tui.unmerge_tools))?;
             if oneshot.is_some() {
                 break;
             }
@@ -820,9 +830,9 @@ fn run_chat(
                 }
 
                 status!();
-                tui.finish()?;
 
                 if let Some(message) = stream_error {
+                    tui.finish()?;
                     if !streamed_text.is_empty() {
                         let start = chat.session.messages.len();
                         chat.session.messages.push(chat::Message::Assistant(
@@ -870,10 +880,13 @@ fn run_chat(
                     injected_steers = 0;
                     chat.session.steer_protect_from = None;
                 }
+                if assistant_message.tool_calls().is_empty() {
+                    tui.finish()?;
+                }
                 let mut tools = Vec::with_capacity(assistant_message.tool_calls().len());
                 for tool_call in assistant_message.tool_calls() {
                     tui.activity = Some("Tool-calling");
-                    tui.tool(tool_call.name(), tool_call.arguments())?;
+                    tui.tool_call(tool_call.name(), tool_call.arguments())?;
                     let tool_impl = tool_registry.get(tool_call.name());
                     let code_call = (tool_call.name() == CodeMode::NAME)
                         .then(|| (Arc::clone(&codemode), chat.session.codemode_store.clone()));
@@ -900,9 +913,12 @@ fn run_chat(
                             chat.session.codemode_store = store;
                         }
                         if show_tool_output && !matches!(tool_call.name(), "search" | "fetch") {
-                            tui.print(printer::Mode::Content, result.display_text())?;
+                            let text = result.display_text();
+                            if !text.is_empty() {
+                                tui.print(printer::Mode::Content, text)?;
+                                tui.finish()?;
+                            }
                         }
-                        tui.finish()?;
                         tools.push(chat::Tool::new(tool_call.id().to_owned(), result));
                     } else {
                         tools.push(chat::Tool::new(
@@ -1183,6 +1199,7 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 oneshot: chat.oneshot,
                 show_reasoning: chat.show_reasoning,
                 show_tool_output: chat.show_tool_output,
+                unmerge_tools: chat.unmerge_tools,
                 image_tool: chat.image_tool,
                 search_base_url: if chat.with_search {
                     Some(
@@ -1256,6 +1273,7 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 oneshot: chat.oneshot,
                 show_reasoning: chat.show_reasoning,
                 show_tool_output: chat.show_tool_output,
+                unmerge_tools: chat.unmerge_tools,
                 image_tool: chat.image_tool,
                 media_marker: None,
                 search_base_url: if chat.with_search {
@@ -1316,6 +1334,7 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 oneshot: chat.oneshot,
                 show_reasoning: chat.show_reasoning,
                 show_tool_output: chat.show_tool_output,
+                unmerge_tools: chat.unmerge_tools,
                 image_tool: chat.image_tool,
                 media_marker: None,
                 models_url: Some(format!("{base_url}/models")),
@@ -1370,6 +1389,7 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 oneshot: chat.oneshot,
                 show_reasoning: chat.show_reasoning,
                 show_tool_output: chat.show_tool_output,
+                unmerge_tools: chat.unmerge_tools,
                 image_tool: chat.image_tool,
                 media_marker: None,
                 search_base_url: if chat.with_search {
