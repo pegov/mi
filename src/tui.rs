@@ -41,7 +41,7 @@ pub struct Tui {
     pub queued: VecDeque<QueuedPrompt>,
     pub queue_paused: bool,
     pub steer: VecDeque<String>,
-    pub generating: bool,
+    pub query_started: Option<Instant>,
     pub status: String,
     pub accepting_input: bool,
     pub activity: Option<&'static str>,
@@ -188,7 +188,7 @@ impl Tui {
             queued: VecDeque::new(),
             queue_paused: false,
             steer: VecDeque::new(),
-            generating: false,
+            query_started: None,
             status,
             accepting_input: false,
             activity: None,
@@ -308,10 +308,11 @@ impl Tui {
                 (self.mode == Mode::Content).then_some(&mut code_delimiter),
             )
         };
-        let mut status_lines = vec![Line::styled(
-            self.status.clone(),
-            Style::default().fg(Color::Green),
-        )];
+        let status = match self.query_started {
+            Some(started) => format!("{:.1}s | {}", started.elapsed().as_secs_f64(), self.status),
+            None => self.status.clone(),
+        };
+        let mut status_lines = vec![Line::styled(status, Style::default().fg(Color::Green))];
         let mut queue_info = String::new();
         if !self.queued.is_empty() {
             let paused = if self.queue_paused { " (paused)" } else { "" };
@@ -448,7 +449,7 @@ impl Tui {
             }
             (KeyCode::Char('t'), modifiers) if modifiers.contains(KeyModifiers::CONTROL) => {
                 if self.prompt.is_empty() {
-                } else if self.generating {
+                } else if self.query_started.is_some() {
                     self.steer.push_back(std::mem::take(&mut self.prompt));
                 } else {
                     self.queue_prompt(true);
@@ -645,6 +646,14 @@ impl Tui {
             }
             self.draw_inner()
         })?
+    }
+
+    pub fn write_faint(&mut self, text: &str) -> anyhow::Result<()> {
+        self.finish()?;
+        self.style = Style::default().fg(Color::Rgb(130, 130, 130));
+        let result = self.write(text).and_then(|()| self.flush());
+        self.style = Style::default();
+        result
     }
 
     fn flush(&mut self) -> anyhow::Result<()> {

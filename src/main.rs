@@ -3,7 +3,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use clap::{Parser, ValueEnum};
@@ -587,7 +587,8 @@ fn run_chat(
 
         let mut request_sent = false;
         let mut injected_steers = 0usize;
-        tui.generating = true;
+        let query_started = Instant::now();
+        tui.query_started = Some(query_started);
         let generation = (|| -> anyhow::Result<()> {
             let mut recovery_used = false;
             let mut responded = false;
@@ -990,7 +991,8 @@ fn run_chat(
 
             Ok(())
         })();
-        tui.generating = false;
+        tui.query_started = None;
+        let query_elapsed = query_started.elapsed();
 
         let mut session_trimmed = false;
         let mut restored_prompt = false;
@@ -1086,6 +1088,9 @@ fn run_chat(
             }
         }
         tui.activity = None;
+        if request_sent {
+            tui.write_faint(&format!("[QUERY] {:.1}s\n", query_elapsed.as_secs_f64()))?;
+        }
         if oneshot.is_some() {
             break;
         }
