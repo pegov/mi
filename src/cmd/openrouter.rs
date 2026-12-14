@@ -67,7 +67,7 @@ impl OpenRouterModel {
     pub fn model(&self) -> &str {
         match *self {
             Self::None => "none",
-            Self::DeepSeek => "deepseek/deepseek-v4.1-flash-1017",
+            Self::DeepSeek => "deepseek/deepseek-v4.1-flash-1214",
             Self::Hy4Flash => "tencent/hy4-flash",
             Self::GlmFlash => "z-ai/glm-5.3-flash",
             Self::OpenAILunaFlex | Self::OpenAILuna => "openai/gpt-6-luna",
