@@ -58,6 +58,7 @@ pub fn parse_paste(mut text: String) -> anyhow::Result<String> {
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn generate_image(
     gateway: &str,
     model: &str,
