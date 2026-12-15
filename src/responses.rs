@@ -301,6 +301,8 @@ pub enum Event {
         alias = "response.reasoning_summary_text.delta"
     )]
     ReasoningDelta { delta: String },
+    #[serde(rename = "response.function_call_arguments.delta")]
+    FunctionCallArgumentsDelta { delta: String },
     #[serde(rename = "response.output_item.added")]
     ItemAdded { item: AddedItem },
     #[serde(

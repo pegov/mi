@@ -40,7 +40,7 @@ use crate::{
     responses::{Event, FunctionOutput, ItemKind, Response, Status},
     skill::{Skill, manually_invoke_skill, parse_skills},
     tool::{CodeMode, Tool, ToolHandle},
-    tui::{QueuedPrompt, Tui, TuiKey, format_elapsed},
+    tui::{QueuedPrompt, Tui, TuiKey, format_elapsed, format_tps},
     xdg::{CompactionConfig, parse_config},
 };
 
@@ -589,6 +589,10 @@ fn run_chat(
         let mut injected_steers = 0usize;
         let query_started = Instant::now();
         tui.query_started = Some(query_started);
+        tui.query_tokens = 0;
+        tui.query_chars = 0;
+        tui.generation_time = Duration::ZERO;
+        tui.generation_started = None;
         let generation = (|| -> anyhow::Result<()> {
             let mut recovery_used = false;
             let mut responded = false;
@@ -743,12 +747,22 @@ fn run_chat(
                     match event {
                         Event::TextDelta { delta } => {
                             tui.activity = Some("Generating");
+                            tui.generation_started.get_or_insert_with(Instant::now);
+                            tui.query_chars += delta.len() as u64;
                             tui.print(printer::Mode::Content, &delta)?;
                             streamed_text.push_str(&delta);
                         }
-                        Event::ReasoningDelta { delta } if show_reasoning => {
-                            tui.activity = Some("Thinking");
-                            tui.print(printer::Mode::Reasoning, &delta)?;
+                        Event::ReasoningDelta { delta } => {
+                            tui.generation_started.get_or_insert_with(Instant::now);
+                            tui.query_chars += delta.len() as u64;
+                            if show_reasoning {
+                                tui.activity = Some("Thinking");
+                                tui.print(printer::Mode::Reasoning, &delta)?;
+                            }
+                        }
+                        Event::FunctionCallArgumentsDelta { delta } => {
+                            tui.generation_started.get_or_insert_with(Instant::now);
+                            tui.query_chars += delta.len() as u64;
                         }
                         Event::ItemAdded { item }
                             if matches!(item.kind, ItemKind::FunctionCall) =>
@@ -776,8 +790,13 @@ fn run_chat(
                         _ => {}
                     }
                 }
+                if let Some(started) = tui.generation_started.take() {
+                    tui.generation_time += started.elapsed();
+                }
 
                 if let Some(usage) = reported_usage {
+                    tui.query_tokens += usage.output_tokens;
+                    tui.query_chars = 0;
                     session.save_usage(&usage);
                     let estimated = chat.session.estimate_active_tokens() + tool_tokens;
                     if estimated > 0 && usage.input_tokens > 0 {
@@ -1089,7 +1108,14 @@ fn run_chat(
         }
         tui.activity = None;
         if request_sent {
-            tui.write_faint(&format!("[QUERY] {}\n", format_elapsed(query_elapsed)))?;
+            tui.write_faint(&format!(
+                "[QUERY] {} | {}\n",
+                format_elapsed(query_elapsed),
+                format_tps(
+                    tui.query_tokens.max(tui.query_chars / 3),
+                    tui.generation_time
+                )
+            ))?;
         }
         if oneshot.is_some() {
             break;

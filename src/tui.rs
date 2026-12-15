@@ -42,6 +42,10 @@ pub struct Tui {
     pub queue_paused: bool,
     pub steer: VecDeque<String>,
     pub query_started: Option<Instant>,
+    pub query_tokens: u64,
+    pub query_chars: u64,
+    pub generation_time: Duration,
+    pub generation_started: Option<Instant>,
     pub status: String,
     pub accepting_input: bool,
     pub activity: Option<&'static str>,
@@ -92,6 +96,13 @@ impl QueuedPrompt {
             literal: true,
         }
     }
+}
+
+pub fn format_tps(tokens: u64, elapsed: Duration) -> String {
+    format!(
+        "{:.1} t/s",
+        tokens as f64 / elapsed.as_secs_f64().max(0.001)
+    )
 }
 
 pub fn format_elapsed(elapsed: Duration) -> String {
@@ -177,6 +188,13 @@ fn wrap_lines(
 }
 
 impl Tui {
+    pub fn generation_elapsed(&self) -> Duration {
+        self.generation_time
+            + self
+                .generation_started
+                .map_or(Duration::ZERO, |started| started.elapsed())
+    }
+
     pub fn new(status: String, interactive: bool) -> anyhow::Result<Self> {
         let terminal = if interactive {
             let terminal = ratatui::try_init_with_options(TerminalOptions {
@@ -201,6 +219,10 @@ impl Tui {
             queue_paused: false,
             steer: VecDeque::new(),
             query_started: None,
+            query_tokens: 0,
+            query_chars: 0,
+            generation_time: Duration::ZERO,
+            generation_started: None,
             status,
             accepting_input: false,
             activity: None,
@@ -321,8 +343,16 @@ impl Tui {
             )
         };
         let status = match self.query_started {
-            Some(started) => format!("{} | {}", format_elapsed(started.elapsed()), self.status),
-            None => self.status.clone(),
+            Some(started) => {
+                let tokens = self.query_tokens + self.query_chars / 3;
+                format!(
+                    "{} | {} | {}",
+                    format_elapsed(started.elapsed()),
+                    format_tps(tokens, self.generation_elapsed()),
+                    self.status
+                )
+            }
+            None => format!("0.0 t/s | {}", self.status),
         };
         let mut status_lines = vec![Line::styled(status, Style::default().fg(Color::Green))];
         let mut queue_info = String::new();
