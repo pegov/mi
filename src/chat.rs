@@ -47,6 +47,10 @@ impl Chat {
         }
     }
 
+    pub fn session_id(&self) -> Option<&str> {
+        crate::xdg::session_id(&self.session_path)
+    }
+
     pub fn set_media_marker(&mut self, media_marker: Option<String>) {
         self.media_marker = media_marker;
     }

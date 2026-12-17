@@ -37,7 +37,7 @@ use crate::{
     mcp::{echo_server::echo_mcp_server, http_server::mcp_http_server, sync::SyncMcpClient},
     model::{DeepSeekModelInfo, LlamaProps, OpenCodeModelInfo, get_model_info},
     printer::Cursor,
-    prompt::{STEER_CLOSE, STEER_OPEN, SYSTEM_PROMPT_WEB_TOOLS, build_system_prompt, draw_banner},
+    prompt::{STEER_CLOSE, STEER_OPEN, SYSTEM_PROMPT_WEB_TOOLS, build_system_prompt},
     responses::{Event, FunctionOutput, ItemKind, Response, Status},
     skill::{Skill, manually_invoke_skill, parse_skills},
     tool::{CodeMode, Tool, ToolHandle},
@@ -247,7 +247,6 @@ fn run_chat(
         (format!("/skill:{}", skill.name), description)
     }));
 
-    tui.write(&draw_banner("NEW SESSION STARTED"))?;
     let system_prompt_tokens = compaction::estimate_text_tokens(&system_prompt) - skills_tokens;
     let mut rows = vec![
         (2, "system prompt".to_owned(), system_prompt_tokens),
@@ -357,8 +356,45 @@ fn run_chat(
         session_dir,
     );
     chat.set_media_marker(opts.media_marker);
+    let resumed = resume.is_some();
     if let Some(id) = resume {
         chat.resume((!id.is_empty()).then_some(id.as_str()))?;
+    }
+    tui.write(&format!(
+        "\n{} session: {}\n\n",
+        if resumed { "resumed" } else { "new" },
+        chat.session_id().unwrap_or_default()
+    ))?;
+    if resumed {
+        let last_user = chat
+            .session
+            .messages
+            .iter()
+            .rev()
+            .find_map(|message| match message {
+                chat::Message::User(message) => Some(message.content()),
+                _ => None,
+            });
+        let last_assistant = chat
+            .session
+            .messages
+            .iter()
+            .rev()
+            .find_map(|message| match message {
+                chat::Message::Assistant(message) => message.content(),
+                _ => None,
+            });
+        if let Some(user) = last_user {
+            tui.write(&format!("> {user}\n"))?;
+        }
+        if let Some(assistant) = last_assistant {
+            if last_user.is_some() {
+                tui.write("...\n")?;
+            }
+            let text = format!("{assistant}\n\n");
+            tui.print(printer::Mode::Content, &text)?;
+            tui.finish()?;
+        }
     }
     if opts.opencode {
         chat.session
@@ -405,7 +441,7 @@ fn run_chat(
             match handle_events(&mut tui, &mut prompt, &mut prompt_history)? {
                 HandleEventsAction::None => {}
                 HandleEventsAction::Queued => continue,
-                HandleEventsAction::Exit => return Ok(()),
+                HandleEventsAction::Exit => break,
             }
             prompt
         };
@@ -533,7 +569,10 @@ fn run_chat(
                 ..Default::default()
             };
             status!();
-            tui.write(&draw_banner("NEW SESSION STARTED"))?;
+            tui.write(&format!(
+                "\nnew session: {}\n\n",
+                chat.session_id().unwrap_or_default()
+            ))?;
             if oneshot.is_some() {
                 break;
             }
@@ -1127,6 +1166,10 @@ fn run_chat(
     }
 
     tui.write("Chat is over!\n")?;
+    tui.write(&format!(
+        "session: {}\n",
+        chat.session_id().unwrap_or_default()
+    ))?;
     Ok(())
 }
 
