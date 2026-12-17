@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Write},
+    path::PathBuf,
     sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
@@ -98,7 +99,8 @@ fn apply_skill(skills: &[Skill], user_prompt: &mut String, tui: &mut Tui) -> any
 struct ChatOptions {
     model: Option<&'static str>,
     opencode: bool,
-    resume: bool,
+    resume: Option<String>,
+    session_dir: PathBuf,
     disable_default_system_prompt: bool,
     ignore_root_agents_md: bool,
     oneshot: Option<String>,
@@ -158,11 +160,12 @@ fn run_chat(
     system_prompt_presets: &[String],
     opts: ChatOptions,
 ) -> anyhow::Result<()> {
-    let (resume, disable_default_system_prompt, ignore_root_agents_md, oneshot) = (
+    let (resume, disable_default_system_prompt, ignore_root_agents_md, oneshot, session_dir) = (
         opts.resume,
         opts.disable_default_system_prompt,
         opts.ignore_root_agents_md,
         opts.oneshot,
+        opts.session_dir,
     );
     let mut show_reasoning = opts.show_reasoning;
     let mut show_tool_output = opts.show_tool_output;
@@ -351,10 +354,11 @@ fn run_chat(
         reasoning_effort,
         tool_registry.defs.clone(),
         &system_prompt,
+        session_dir,
     );
     chat.set_media_marker(opts.media_marker);
-    if resume {
-        chat.resume()?;
+    if let Some(id) = resume {
+        chat.resume((!id.is_empty()).then_some(id.as_str()))?;
     }
     if opts.opencode {
         chat.session
@@ -515,7 +519,7 @@ fn run_chat(
             continue;
         }
         if !literal && user_prompt.trim() == "/new" {
-            chat.session = chat::Session::new_system(&system_prompt);
+            chat.start_new_session(&system_prompt);
             if opts.opencode {
                 chat.session.opencode_session = Some(uuid::Uuid::new_v4().to_string());
             }
@@ -1139,7 +1143,7 @@ fn reset_terminal() {
 fn main() -> anyhow::Result<()> {
     let cli = cmd::Cli::parse();
     let reset = match &cli.command {
-        cmd::Command::McpServer | cmd::Command::ImageGen { .. } => {
+        cmd::Command::McpServer | cmd::Command::ImageGen { .. } | cmd::Command::Session { .. } => {
             return start(cli);
         }
         cmd::Command::Local { chat, .. }
@@ -1173,6 +1177,8 @@ fn main() -> anyhow::Result<()> {
 
 fn start(cli: Cli) -> anyhow::Result<()> {
     let mut config = parse_config()?;
+    let project = xdg::session_project(&config)?;
+    let session_dir = xdg::get_sessions_dir(&project)?;
     let chat = match &cli.command {
         cmd::Command::Local { chat, .. }
         | cmd::Command::OpenRouter { chat, .. }
@@ -1201,6 +1207,76 @@ fn start(cli: Cli) -> anyhow::Result<()> {
     }
 
     match cli.command {
+        cmd::Command::Session { command } => match command {
+            cmd::SessionCommand::Latest {
+                n,
+                search,
+                no_header,
+            } => {
+                let search = search.map(|search| search.to_lowercase());
+                let offset = xdg::local_utc_offset()?;
+                let offset_minutes = offset.minutes_past_hour().abs();
+                let time_label = if offset_minutes == 0 {
+                    format!("TIME (UTC{:+})", offset.whole_hours())
+                } else {
+                    format!("TIME (UTC{}:{offset_minutes:02})", offset.whole_hours())
+                };
+                let mut rows = Vec::with_capacity(n);
+                for path in xdg::session_files(&session_dir)? {
+                    if rows.len() == n {
+                        break;
+                    }
+                    let Ok(text) = std::fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    let Ok(session) = serde_json::from_str::<chat::Session>(&text) else {
+                        continue;
+                    };
+                    let id = xdg::session_id(&path).unwrap_or_default();
+                    if let Some(search) = &search {
+                        let matched = id.to_lowercase().contains(search)
+                            || session.messages.iter().any(|message| {
+                                let text = match message {
+                                    chat::Message::System(message)
+                                    | chat::Message::User(message) => message.content(),
+                                    chat::Message::Assistant(message) => {
+                                        message.content().unwrap_or_default()
+                                    }
+                                    chat::Message::Tool(tool) => tool.content(),
+                                };
+                                text.to_lowercase().contains(search)
+                            });
+                        if !matched {
+                            continue;
+                        }
+                    }
+                    let time = xdg::session_timestamp(&path)
+                        .and_then(|timestamp| xdg::format_session_time(timestamp, offset))
+                        .unwrap_or_default();
+                    let first = session
+                        .messages
+                        .iter()
+                        .find_map(|message| match message {
+                            chat::Message::User(user) => Some(user.content()),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    let text = first.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let preview = match text.char_indices().nth(100) {
+                        Some((end, _)) => format!("{}...", &text[..end]),
+                        None => text,
+                    };
+                    rows.push((time, id.to_owned(), preview));
+                }
+                if !no_header && !rows.is_empty() {
+                    println!("Project: {project}");
+                    println!("{time_label:<19}  {:<36}  FIRST MESSAGE", "ID");
+                }
+                for (time, id, preview) in rows {
+                    println!("{time:<19}  {id:<36}  {preview}");
+                }
+            }
+        },
         cmd::Command::Local { chat } => {
             let profile =
                 config.load_profile(chat.profile.as_deref(), chat.system_prompt_preset)?;
@@ -1225,6 +1301,7 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 opencode: false,
                 model: None,
                 resume: chat.resume,
+                session_dir: session_dir.clone(),
                 disable_default_system_prompt: chat.disable_default_system_prompt,
                 ignore_root_agents_md: chat.ignore_root_agents_md,
                 oneshot: chat.oneshot,
@@ -1299,6 +1376,7 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 opencode: true,
                 model: Some(model),
                 resume: chat.resume,
+                session_dir: session_dir.clone(),
                 disable_default_system_prompt: chat.disable_default_system_prompt,
                 ignore_root_agents_md: chat.ignore_root_agents_md,
                 oneshot: chat.oneshot,
@@ -1360,6 +1438,7 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 opencode: false,
                 model: Some("deepseek-flash"),
                 resume: chat.resume,
+                session_dir: session_dir.clone(),
                 disable_default_system_prompt: chat.disable_default_system_prompt,
                 ignore_root_agents_md: chat.ignore_root_agents_md,
                 oneshot: chat.oneshot,
@@ -1415,6 +1494,7 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 opencode: false,
                 model: None,
                 resume: chat.resume,
+                session_dir: session_dir.clone(),
                 disable_default_system_prompt: chat.disable_default_system_prompt,
                 ignore_root_agents_md: chat.ignore_root_agents_md,
                 oneshot: chat.oneshot,

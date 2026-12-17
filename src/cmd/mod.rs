@@ -46,8 +46,15 @@ pub struct ChatArgs {
     pub search_provider: SearchProvider,
     #[arg(long, value_name = "PROMPT")]
     pub oneshot: Option<String>,
-    #[arg(long)]
-    pub resume: bool,
+    #[arg(
+        long,
+        num_args = 0..=1,
+        default_missing_value = "",
+        require_equals = true,
+        value_name = "ID",
+        help = "Resume the latest session, or the session with the given ID"
+    )]
+    pub resume: Option<String>,
     #[arg(long)]
     pub show_reasoning: bool,
     #[arg(long, visible_alias = "sto")]
@@ -74,7 +81,23 @@ pub enum SearchProvider {
 }
 
 #[derive(Debug, Subcommand)]
+pub enum SessionCommand {
+    Latest {
+        #[arg(short = 'n', default_value_t = 5)]
+        n: usize,
+        #[arg(short = 's', long, value_name = "SEARCH")]
+        search: Option<String>,
+        #[arg(long)]
+        no_header: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 pub enum Command {
+    Session {
+        #[command(subcommand)]
+        command: SessionCommand,
+    },
     Local {
         #[command(flatten)]
         chat: ChatArgs,

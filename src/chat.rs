@@ -1,12 +1,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeSet, fs};
+use std::{collections::BTreeSet, fs, path::PathBuf};
 
 use crate::{
     compaction,
     responses::{self, InputItem, Item, ProviderPreferences, Role, Status},
     tool::CodeModeStore,
-    xdg::get_session_path,
+    xdg::{new_session_path, resolve_session_path},
 };
 
 const SESSION_VERSION: u32 = 1;
@@ -18,6 +18,8 @@ pub struct Chat {
     reasoning_effort: &'static str,
     tools: Vec<Value>,
     media_marker: Option<String>,
+    session_dir: PathBuf,
+    session_path: PathBuf,
     pub session: Session,
 }
 
@@ -29,7 +31,9 @@ impl Chat {
         reasoning_effort: &'static str,
         tools: Vec<Value>,
         system: &str,
+        session_dir: PathBuf,
     ) -> Self {
+        let session_path = new_session_path(&session_dir);
         Self {
             model: model.into(),
             providers,
@@ -37,6 +41,8 @@ impl Chat {
             reasoning_effort,
             tools,
             media_marker: None,
+            session_dir,
+            session_path,
             session: Session::new_system(system),
         }
     }
@@ -277,18 +283,19 @@ impl Chat {
     }
 
     pub fn save_session(&self) -> anyhow::Result<()> {
-        let path = get_session_path()?;
+        let path = &self.session_path;
         let dir = path.parent().unwrap();
         fs::create_dir_all(dir)?;
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
         serde_json::to_writer(file.as_file_mut(), &self.session)?;
         file.as_file().sync_all()?;
-        file.persist(&path)?;
+        file.persist(path)?;
         Ok(())
     }
 
-    pub fn resume(&mut self) -> anyhow::Result<()> {
-        let bytes = fs::read(get_session_path()?)?;
+    pub fn resume(&mut self, id: Option<&str>) -> anyhow::Result<()> {
+        let path = resolve_session_path(&self.session_dir, id)?;
+        let bytes = fs::read(&path)?;
         let value: serde_json::Value = serde_json::from_slice(&bytes)?;
         let session = if value.is_array() {
             Session {
@@ -305,7 +312,13 @@ impl Chat {
         };
         session.validate()?;
         self.session = session;
+        self.session_path = path;
         Ok(())
+    }
+
+    pub fn start_new_session(&mut self, system: &str) {
+        self.session = Session::new_system(system);
+        self.session_path = new_session_path(&self.session_dir);
     }
 }
 
