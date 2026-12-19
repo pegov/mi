@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, VecDeque},
-    io::{self, Write},
+    io,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -58,7 +58,6 @@ pub struct Tui {
     started: Instant,
     buffer: String,
     tool_calls: Option<ToolCalls>,
-    line_open: bool,
     mode: Mode,
     style: Style,
     code_delimiter: usize,
@@ -246,7 +245,6 @@ impl Tui {
             started: Instant::now(),
             buffer: String::new(),
             tool_calls: None,
-            line_open: false,
             mode: Mode::None,
             style: Style::default(),
             code_delimiter: 0,
@@ -653,12 +651,6 @@ impl Tui {
 
     pub fn write(&mut self, text: &str) -> anyhow::Result<()> {
         if self.terminal.is_none() {
-            let mut stdout = io::stdout().lock();
-            stdout.write_all(text.as_bytes())?;
-            stdout.flush()?;
-            if !text.is_empty() {
-                self.line_open = !text.ends_with('\n');
-            }
             return Ok(());
         }
         io::stdout().sync_update(|_| {
@@ -699,7 +691,7 @@ impl Tui {
     }
 
     fn flush(&mut self) -> anyhow::Result<()> {
-        if self.line_open || !self.buffer.is_empty() {
+        if !self.buffer.is_empty() {
             self.write("\n")?;
         }
         Ok(())

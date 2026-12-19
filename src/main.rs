@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, IsTerminal, Read, Write},
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -167,6 +167,25 @@ fn run_chat(
         opts.oneshot,
         opts.session_dir,
     );
+    let oneshot = if let Some(mut prompt) = oneshot {
+        if !std::io::stdin().is_terminal() {
+            let mut stdin = String::new();
+            std::io::stdin().read_to_string(&mut stdin)?;
+            let stdin = stdin.trim_end();
+
+            if !stdin.is_empty() {
+                if !prompt.is_empty() {
+                    prompt.push_str("\n\n");
+                }
+                prompt.push_str(stdin);
+            }
+        }
+
+        Some(prompt)
+    } else {
+        None
+    };
+
     let mut show_reasoning = opts.show_reasoning;
     let mut show_tool_output = opts.show_tool_output;
 
@@ -1165,6 +1184,22 @@ fn run_chat(
         }
     }
 
+    if oneshot.is_some() {
+        if let Some(content) =
+            chat.session
+                .messages
+                .iter()
+                .rev()
+                .find_map(|message| match message {
+                    chat::Message::Assistant(assistant) => assistant.content(),
+                    _ => None,
+                })
+        {
+            println!("{content}");
+        }
+        return Ok(());
+    }
+
     tui.write("Chat is over!\n")?;
     tui.write(&format!(
         "session: {}\n",
@@ -1381,8 +1416,11 @@ fn start(cli: Cli) -> anyhow::Result<()> {
             }
         },
         cmd::Command::Local { chat } => {
-            let profile =
-                config.load_profile(chat.profile.as_deref(), chat.system_prompt_preset)?;
+            let profile = config.load_profile(
+                chat.profile.as_deref(),
+                chat.system_prompt_preset,
+                chat.oneshot.is_some(),
+            )?;
             let base_url = config.local.base_url;
             let responses_url = format!("{}/responses", base_url.trim_end_matches('/'));
             let props_url = format!(
@@ -1448,8 +1486,11 @@ fn start(cli: Cli) -> anyhow::Result<()> {
             reasoning,
             chat,
         } => {
-            let profile =
-                config.load_profile(chat.profile.as_deref(), chat.system_prompt_preset)?;
+            let profile = config.load_profile(
+                chat.profile.as_deref(),
+                chat.system_prompt_preset,
+                chat.oneshot.is_some(),
+            )?;
             let base_url = config
                 .opencode
                 .ok_or_else(|| {
@@ -1470,10 +1511,12 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                     })?
                     .unwrap_or_default(),
             };
-            println!(
-                "OpenCode Go | model: {model} | reasoning: {}",
-                reasoning.as_str()
-            );
+            if chat.oneshot.is_none() {
+                println!(
+                    "OpenCode Go | model: {model} | reasoning: {}",
+                    reasoning.as_str()
+                );
+            }
 
             let opts = ChatOptions {
                 opencode: true,
@@ -1519,8 +1562,11 @@ fn start(cli: Cli) -> anyhow::Result<()> {
             )?;
         }
         cmd::Command::DeepSeek { reasoning, chat } => {
-            let profile =
-                config.load_profile(chat.profile.as_deref(), chat.system_prompt_preset)?;
+            let profile = config.load_profile(
+                chat.profile.as_deref(),
+                chat.system_prompt_preset,
+                chat.oneshot.is_some(),
+            )?;
             let reasoning = reasoning
                 .or(profile.reasoning)
                 .unwrap_or(OpenRouterReasoning::Low);
@@ -1532,12 +1578,14 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 .base_url;
             let responses_url = format!("{}/responses", base_url.trim_end_matches('/'));
             let credits_url = format!("{base_url}/user/balance");
-            println!(
-                "DeepSeek | model: deepseek-flash | reasoning: {}",
-                reasoning.as_str(),
-            );
-            print_deepseek_peak_status()?;
-            println!();
+            if chat.oneshot.is_none() {
+                println!(
+                    "DeepSeek | model: deepseek-flash | reasoning: {}",
+                    reasoning.as_str(),
+                );
+                print_deepseek_peak_status()?;
+                println!();
+            }
 
             let opts = ChatOptions {
                 opencode: false,
@@ -1573,19 +1621,25 @@ fn start(cli: Cli) -> anyhow::Result<()> {
             reasoning,
             chat,
         } => {
-            let profile =
-                config.load_profile(chat.profile.as_deref(), chat.system_prompt_preset)?;
+            let profile = config.load_profile(
+                chat.profile.as_deref(),
+                chat.system_prompt_preset,
+                chat.oneshot.is_some(),
+            )?;
             let model = model.or(profile.model).unwrap_or(OpenRouterModel::DeepSeek);
             let reasoning = reasoning
                 .or(profile.reasoning)
                 .unwrap_or(OpenRouterReasoning::Low);
-            println!(
-                "OpenRouter | model: {} ({}) | reasoning: {} | service_tier: {}",
-                model.as_str(),
-                model.model(),
-                reasoning.as_str(),
-                model.service_tier().unwrap_or("default"),
-            );
+            if chat.oneshot.is_none() {
+                println!(
+                    "OpenRouter | model: {} ({}) | reasoning: {} | service_tier: {}",
+                    model.as_str(),
+                    model.model(),
+                    reasoning.as_str(),
+                    model.service_tier().unwrap_or("default"),
+                );
+            }
+
             let base_url = config.openrouter.base_url;
             let responses_url = format!("{}/responses", base_url.trim_end_matches('/'));
             let credits_url = format!("{base_url}/credits");

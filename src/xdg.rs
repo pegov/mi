@@ -61,7 +61,12 @@ pub struct Profile {
 }
 
 impl Config {
-    pub fn load_profile(&self, profile: Option<&str>, cli_spp: Vec<String>) -> Result<Profile> {
+    pub fn load_profile(
+        &self,
+        profile: Option<&str>,
+        cli_spp: Vec<String>,
+        quiet: bool,
+    ) -> Result<Profile> {
         let mut profile = match profile {
             Some(name) => {
                 let mut available = self.profiles.keys().map(String::as_str).collect::<Vec<_>>();
@@ -72,18 +77,21 @@ impl Config {
                         available.join(", ")
                     )
                 })?;
-                println!(
-                    "Loaded profile {name:?} | spps: {} | model: {} | reasoning: {}",
-                    profile.spp.join(", "),
-                    profile
-                        .model
-                        .as_ref()
-                        .map_or("default", OpenRouterModel::as_str),
-                    profile
-                        .reasoning
-                        .as_ref()
-                        .map_or("default", OpenRouterReasoning::as_str),
-                );
+                if !quiet {
+                    println!(
+                        "Loaded profile {name:?} | spps: {} | model: {} | reasoning: {}",
+                        profile.spp.join(", "),
+                        profile
+                            .model
+                            .as_ref()
+                            .map_or("default", OpenRouterModel::as_str),
+                        profile
+                            .reasoning
+                            .as_ref()
+                            .map_or("default", OpenRouterReasoning::as_str),
+                    );
+                }
+
                 profile.clone()
             }
             None => {
@@ -91,7 +99,7 @@ impl Config {
                 let cwd = env::current_dir()?;
                 for project in self.projects.values().filter(|p| p.paths.contains(&cwd)) {
                     for name in &project.profiles {
-                        let profile = self.load_profile(Some(name), Vec::new())?;
+                        let profile = self.load_profile(Some(name), Vec::new(), quiet)?;
                         merged.spp.extend(profile.spp);
                         if profile.model.is_some() {
                             merged.model = profile.model;

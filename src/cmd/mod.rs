@@ -44,7 +44,13 @@ pub struct ChatArgs {
         help = "Provider for web search and fetch"
     )]
     pub search_provider: SearchProvider,
-    #[arg(long, value_name = "PROMPT")]
+    #[arg(
+        long,
+        num_args = 0..=1,
+        default_missing_value = "",
+        value_name = "PROMPT",
+        help = "Read the prompt from stdin and print only the final answer"
+    )]
     pub oneshot: Option<String>,
     #[arg(
         long,
