@@ -1,8 +1,7 @@
 use std::{
-    collections::HashMap,
     io::{BufRead, BufReader, IsTerminal, Read, Write},
     path::PathBuf,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -39,62 +38,11 @@ use crate::{
     printer::Cursor,
     prompt::{STEER_CLOSE, STEER_OPEN, SYSTEM_PROMPT_WEB_TOOLS, build_system_prompt},
     responses::{Event, FunctionOutput, ItemKind, Response, Status},
-    skill::{Skill, manually_invoke_skill, parse_skills},
-    tool::{CodeMode, Tool, ToolHandle},
+    skill::{apply_skill, parse_skills},
+    tool::{CodeMode, make_tools},
     tui::{QueuedPrompt, Tui, TuiKey, format_elapsed, format_tps},
     xdg::{CompactionConfig, parse_config},
 };
-
-#[derive(Default)]
-struct Tools {
-    defs: Vec<serde_json::Value>,
-    map: HashMap<String, ToolHandle>,
-}
-
-impl Tools {
-    fn push(&mut self, tool: Box<dyn Tool + Send>) {
-        self.defs.push(tool.json());
-        self.map
-            .insert(tool.name().to_owned(), Arc::new(Mutex::new(tool)));
-    }
-
-    fn get(&self, name: &str) -> Option<ToolHandle> {
-        self.map.get(name).cloned()
-    }
-}
-
-macro_rules! make_tools {
-    ($($tool:expr),+ $(,)?) => {{
-        let mut tools = Tools::default();
-        $(tools.push(Box::new($tool));)+
-        tools
-    }};
-}
-
-fn is_skill_invocation(prompt: &str) -> Option<(&str, &str)> {
-    let prompt = prompt.trim();
-    let rest = prompt
-        .strip_prefix("/skill:")
-        .or_else(|| prompt.strip_prefix('/'))?;
-    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-    if name.is_empty() {
-        return None;
-    }
-    Some((name, args.trim_start()))
-}
-
-fn apply_skill(skills: &[Skill], user_prompt: &mut String, tui: &mut Tui) -> anyhow::Result<()> {
-    if let Some((name, args)) = is_skill_invocation(&user_prompt.clone()) {
-        if let Some(res) = manually_invoke_skill(skills, name, args) {
-            tui.tool("skill", name)?;
-            *user_prompt = res;
-        } else {
-            user_prompt.push('\n');
-            user_prompt.push_str(&format!("Failed to find skill by name: {name}."));
-        }
-    }
-    Ok(())
-}
 
 struct ChatOptions {
     model: Option<&'static str>,
@@ -633,8 +581,8 @@ fn run_chat(
             continue;
         }
         let original_prompt = user_prompt.clone();
-        if !literal {
-            apply_skill(&skills, &mut user_prompt, &mut tui)?;
+        if !literal && let Some(name) = apply_skill(&skills, &mut user_prompt) {
+            tui.tool("skill", &name)?;
         }
         let mut message = chat::SimpleMessage::new(&user_prompt);
         message.images = match queued_images {

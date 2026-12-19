@@ -7,6 +7,7 @@ pub mod read;
 pub mod read_image;
 pub mod search;
 pub mod tail;
+pub mod tools;
 pub mod write;
 
 pub use bash::BashTool;
@@ -18,4 +19,6 @@ pub use read::Read;
 pub use read_image::ReadImage;
 pub use search::SearchTool;
 pub use tail::Tail;
+pub use tools::Tools;
+pub(crate) use tools::make_tools;
 pub use write::WriteTool;

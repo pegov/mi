@@ -116,6 +116,30 @@ pub fn format_skills(skills: &[Skill]) -> String {
     )
 }
 
+pub fn is_skill_invocation(prompt: &str) -> Option<(&str, &str)> {
+    let prompt = prompt.trim();
+    let rest = prompt
+        .strip_prefix("/skill:")
+        .or_else(|| prompt.strip_prefix('/'))?;
+    let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    if name.is_empty() {
+        return None;
+    }
+    Some((name, args.trim_start()))
+}
+
+pub fn apply_skill(skills: &[Skill], user_prompt: &mut String) -> Option<String> {
+    if let Some((name, args)) = is_skill_invocation(&user_prompt.clone()) {
+        if let Some(res) = manually_invoke_skill(skills, name, args) {
+            *user_prompt = res;
+            return Some(name.to_owned());
+        }
+        user_prompt.push('\n');
+        user_prompt.push_str(&format!("Failed to find skill by name: {name}."));
+    }
+    None
+}
+
 pub fn manually_invoke_skill(skills: &[Skill], name: &str, args: &str) -> Option<String> {
     let skill = skills.iter().find(|s| s.name == name)?;
 
