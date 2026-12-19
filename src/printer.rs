@@ -24,6 +24,7 @@ pub const ANSI_RESET_FAINT: &str = "\x1b[22m";
 pub const ANSI_FAINT: &str = "\x1b[2m";
 pub const ANSI_BOLD: &str = "\x1b[1m";
 pub const ANSI_GREEN: &str = "\x1b[32m";
+pub const ANSI_RED: &str = "\x1b[31m";
 pub const ANSI_BLUE: &str = "\x1b[34m";
 pub const ANSI_LIGHT_BLUE: &str = "\x1b[94m";
 pub const ANSI_BRIGHT_BLUE: &str = "\x1b[94m";

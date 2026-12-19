@@ -1173,6 +1173,66 @@ fn run_chat(
     Ok(())
 }
 
+// DeepSeek peak hours are 01:00-04:00 and 06:00-10:00 UTC, Monday through Friday; all other times are off-peak.
+fn print_deepseek_peak_status() -> anyhow::Result<()> {
+    let now = time::OffsetDateTime::now_utc();
+    let offset = xdg::local_utc_offset()?;
+    let is_peak = |time: time::OffsetDateTime| {
+        matches!(
+            time.weekday(),
+            time::Weekday::Monday
+                | time::Weekday::Tuesday
+                | time::Weekday::Wednesday
+                | time::Weekday::Thursday
+                | time::Weekday::Friday
+        ) && matches!(time.hour(), 1..=3 | 6..=9)
+    };
+
+    let peak = is_peak(now);
+    let minutes_to_flip = (0..)
+        .find(|&minutes| is_peak(now + time::Duration::minutes(minutes)) != peak)
+        .unwrap();
+    let next_flip = now + time::Duration::minutes(minutes_to_flip);
+
+    let format_time = |time: time::OffsetDateTime| {
+        let time = time.to_offset(offset);
+        let minutes = offset.minutes_past_hour().abs();
+        let zone = if minutes == 0 {
+            format!("UTC{:+}", offset.whole_hours())
+        } else {
+            format!("UTC{}:{minutes:02}", offset.whole_hours())
+        };
+        format!(
+            "{} {:04}-{:02}-{:02} {:02}:{:02} ({zone})",
+            ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+                [time.weekday().number_days_from_monday() as usize],
+            time.year(),
+            time.month() as u8,
+            time.day(),
+            time.hour(),
+            time.minute(),
+        )
+    };
+
+    let (color, status) = if peak {
+        (printer::ANSI_RED, "PEAK")
+    } else {
+        (printer::ANSI_GREEN, "OFF-PEAK")
+    };
+    let next_status = if peak { "off-peak" } else { "peak" };
+    println!(
+        "{color}{status}{} | now {} | next {next_status}: {} in {}",
+        printer::ANSI_RESET,
+        format_time(now),
+        format_time(next_flip),
+        format_elapsed(std::time::Duration::from_secs(
+            (next_flip - now).whole_seconds().max(0) as u64
+        )),
+    );
+
+    Ok(())
+}
+
 fn reset_terminal() {
     print!("\x1b[0m");
     print!("\x1b[?25h");
@@ -1476,6 +1536,8 @@ fn start(cli: Cli) -> anyhow::Result<()> {
                 "DeepSeek | model: deepseek-flash | reasoning: {}",
                 reasoning.as_str(),
             );
+            print_deepseek_peak_status()?;
+            println!();
 
             let opts = ChatOptions {
                 opencode: false,
