@@ -1293,76 +1293,75 @@ fn start(cli: Cli) -> anyhow::Result<()> {
     }
 
     match cli.command {
-        cmd::Command::Session { command } => match command {
-            cmd::SessionCommand::Latest {
-                n,
-                search,
-                no_header,
-            } => {
-                let search = search.map(|search| search.to_lowercase());
-                let offset = xdg::local_utc_offset()?;
-                let offset_minutes = offset.minutes_past_hour().abs();
-                let time_label = if offset_minutes == 0 {
-                    format!("TIME (UTC{:+})", offset.whole_hours())
-                } else {
-                    format!("TIME (UTC{}:{offset_minutes:02})", offset.whole_hours())
+        cmd::Command::Session {
+            n,
+            search,
+            no_header,
+        } => {
+            let search = search.map(|search| search.to_lowercase());
+            let offset = xdg::local_utc_offset()?;
+            let offset_minutes = offset.minutes_past_hour().abs();
+            let time_label = if offset_minutes == 0 {
+                format!("TIME (UTC{:+})", offset.whole_hours())
+            } else {
+                format!("TIME (UTC{}:{offset_minutes:02})", offset.whole_hours())
+            };
+            let mut rows = Vec::with_capacity(n);
+            for path in xdg::session_files(&session_dir)? {
+                if rows.len() == n {
+                    break;
+                }
+                let Ok(text) = std::fs::read_to_string(&path) else {
+                    continue;
                 };
-                let mut rows = Vec::with_capacity(n);
-                for path in xdg::session_files(&session_dir)? {
-                    if rows.len() == n {
-                        break;
-                    }
-                    let Ok(text) = std::fs::read_to_string(&path) else {
+                let Ok(session) = serde_json::from_str::<chat::Session>(&text) else {
+                    continue;
+                };
+                let id = xdg::session_id(&path).unwrap_or_default();
+                if let Some(search) = &search {
+                    let matched = id.to_lowercase().contains(search)
+                        || session.messages.iter().any(|message| {
+                            let text = match message {
+                                chat::Message::System(message) | chat::Message::User(message) => {
+                                    message.content()
+                                }
+                                chat::Message::Assistant(message) => {
+                                    message.content().unwrap_or_default()
+                                }
+                                chat::Message::Tool(tool) => tool.content(),
+                            };
+                            text.to_lowercase().contains(search)
+                        });
+                    if !matched {
                         continue;
-                    };
-                    let Ok(session) = serde_json::from_str::<chat::Session>(&text) else {
-                        continue;
-                    };
-                    let id = xdg::session_id(&path).unwrap_or_default();
-                    if let Some(search) = &search {
-                        let matched = id.to_lowercase().contains(search)
-                            || session.messages.iter().any(|message| {
-                                let text = match message {
-                                    chat::Message::System(message)
-                                    | chat::Message::User(message) => message.content(),
-                                    chat::Message::Assistant(message) => {
-                                        message.content().unwrap_or_default()
-                                    }
-                                    chat::Message::Tool(tool) => tool.content(),
-                                };
-                                text.to_lowercase().contains(search)
-                            });
-                        if !matched {
-                            continue;
-                        }
                     }
-                    let time = xdg::session_timestamp(&path)
-                        .and_then(|timestamp| xdg::format_session_time(timestamp, offset))
-                        .unwrap_or_default();
-                    let first = session
-                        .messages
-                        .iter()
-                        .find_map(|message| match message {
-                            chat::Message::User(user) => Some(user.content()),
-                            _ => None,
-                        })
-                        .unwrap_or_default();
-                    let text = first.split_whitespace().collect::<Vec<_>>().join(" ");
-                    let preview = match text.char_indices().nth(100) {
-                        Some((end, _)) => format!("{}...", &text[..end]),
-                        None => text,
-                    };
-                    rows.push((time, id.to_owned(), preview));
                 }
-                if !no_header && !rows.is_empty() {
-                    println!("Project: {project}");
-                    println!("{time_label:<19}  {:<36}  FIRST MESSAGE", "ID");
-                }
-                for (time, id, preview) in rows {
-                    println!("{time:<19}  {id:<36}  {preview}");
-                }
+                let time = xdg::session_timestamp(&path)
+                    .and_then(|timestamp| xdg::format_session_time(timestamp, offset))
+                    .unwrap_or_default();
+                let first = session
+                    .messages
+                    .iter()
+                    .find_map(|message| match message {
+                        chat::Message::User(user) => Some(user.content()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let text = first.split_whitespace().collect::<Vec<_>>().join(" ");
+                let preview = match text.char_indices().nth(100) {
+                    Some((end, _)) => format!("{}...", &text[..end]),
+                    None => text,
+                };
+                rows.push((time, id.to_owned(), preview));
             }
-        },
+            if !no_header && !rows.is_empty() {
+                println!("Project: {project}");
+                println!("{time_label:<19}  {:<36}  FIRST MESSAGE", "ID");
+            }
+            for (time, id, preview) in rows {
+                println!("{time:<19}  {id:<36}  {preview}");
+            }
+        }
         cmd::Command::Local { chat } => {
             let profile = config.load_profile(
                 chat.profile.as_deref(),

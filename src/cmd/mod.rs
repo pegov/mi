@@ -87,22 +87,15 @@ pub enum SearchProvider {
 }
 
 #[derive(Debug, Subcommand)]
-pub enum SessionCommand {
-    Latest {
+pub enum Command {
+    #[command(name = "sessions", visible_alias = "s")]
+    Session {
         #[arg(short = 'n', default_value_t = 5)]
         n: usize,
         #[arg(short = 's', long, value_name = "SEARCH")]
         search: Option<String>,
         #[arg(long)]
         no_header: bool,
-    },
-}
-
-#[derive(Debug, Subcommand)]
-pub enum Command {
-    Session {
-        #[command(subcommand)]
-        command: SessionCommand,
     },
     Local {
         #[command(flatten)]
