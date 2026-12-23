@@ -56,6 +56,7 @@ pub struct Tui {
     pub command_selection: usize,
     pub commands_dismissed: bool,
     started: Instant,
+    last_draw: Instant,
     buffer: String,
     tool_calls: Option<ToolCalls>,
     mode: Mode,
@@ -66,6 +67,15 @@ pub struct Tui {
 struct ToolCalls {
     counts: BTreeMap<String, usize>,
     summary: Line<'static>,
+}
+
+struct TuiLayout {
+    input: Vec<Line<'static>>,
+    dynamic: Vec<Line<'static>>,
+    menu: Vec<Line<'static>>,
+    status_lines: Vec<Line<'static>>,
+    menu_height: usize,
+    height: u16,
 }
 
 pub enum TuiKey {
@@ -243,6 +253,7 @@ impl Tui {
             command_selection: 0,
             commands_dismissed: false,
             started: Instant::now(),
+            last_draw: Instant::now(),
             buffer: String::new(),
             tool_calls: None,
             mode: Mode::None,
@@ -299,13 +310,32 @@ impl Tui {
         if self.terminal.is_none() {
             return Ok(());
         }
+        self.prepare_terminal()?;
         io::stdout().sync_update(|_| self.draw_inner())?
     }
 
-    fn draw_inner(&mut self) -> anyhow::Result<()> {
-        let terminal = self.terminal.as_mut().unwrap();
-        terminal.autoresize()?;
-        let size = terminal.size()?;
+    fn prepare_terminal(&mut self) -> anyhow::Result<()> {
+        let (size, area) = {
+            let terminal = self.terminal.as_mut().unwrap();
+            terminal.autoresize()?;
+            (terminal.size()?, terminal.get_frame().area())
+        };
+        let height = self.layout(size.width, size.height).height;
+        if area.height != height {
+            let terminal = self.terminal.as_mut().unwrap();
+            terminal.clear()?;
+            terminal.set_cursor_position((area.x, area.y))?;
+            *terminal = DefaultTerminal::with_options(
+                ratatui::backend::CrosstermBackend::new(io::stdout()),
+                TerminalOptions {
+                    viewport: Viewport::Inline(height),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn layout(&self, width: u16, height: u16) -> TuiLayout {
         let text = if self.queue_open {
             self.queue_menu_text()
         } else if let Some(menu) = &self.image_menu {
@@ -328,14 +358,14 @@ impl Tui {
         } else {
             Style::default().fg(Color::Rgb(255, 165, 0))
         };
-        let input = wrap_lines(&text, size.width, style, None);
+        let input = wrap_lines(&text, width, style, None);
         let mut code_delimiter = self.code_delimiter;
         let dynamic = if let Some(calls) = &self.tool_calls {
             vec![calls.summary.clone()]
         } else {
             wrap_lines(
                 &self.buffer,
-                size.width,
+                width,
                 self.style,
                 (self.mode == Mode::Content).then_some(&mut code_delimiter),
             )
@@ -377,7 +407,7 @@ impl Tui {
         }
         let status_height = status_lines.len();
         let matches = self.command_matches();
-        let available_height = usize::from(size.height);
+        let available_height = usize::from(height);
         let available_height =
             available_height - (input.len() + status_height + 1).min(available_height);
         let menu_height = if self.accepting_input && self.image_menu.is_none() && !self.queue_open {
@@ -413,47 +443,50 @@ impl Tui {
             })
             .collect();
         let height = (dynamic.len() + input.len() + menu_height + status_height)
-            .min(usize::from(size.height)) as u16;
-        let terminal = self.terminal.as_mut().unwrap();
-        let area = terminal.get_frame().area();
-        if area.height != height {
-            terminal.clear()?;
-            terminal.set_cursor_position((area.x, area.y))?;
-            *terminal = DefaultTerminal::with_options(
-                ratatui::backend::CrosstermBackend::new(io::stdout()),
-                TerminalOptions {
-                    viewport: Viewport::Inline(height),
-                },
-            )?;
+            .min(usize::from(height)) as u16;
+        TuiLayout {
+            input,
+            dynamic,
+            menu,
+            status_lines,
+            menu_height,
+            height,
         }
+    }
+
+    fn draw_inner(&mut self) -> anyhow::Result<()> {
+        let size = self.terminal.as_ref().unwrap().size()?;
+        let layout = self.layout(size.width, size.height);
+        let show_input = (self.accepting_input || !self.prompt.is_empty())
+            && self.image_menu.is_none()
+            && !self.queue_open;
+        let terminal = self.terminal.as_mut().unwrap();
         terminal.draw(|frame| {
             let [content, prompt, dropdown, status] = Layout::vertical([
                 Constraint::Min(1),
-                Constraint::Length(input.len().min(usize::from(u16::MAX)) as u16),
-                Constraint::Length(menu_height as u16),
-                Constraint::Length(status_height as u16),
+                Constraint::Length(layout.input.len().min(usize::from(u16::MAX)) as u16),
+                Constraint::Length(layout.menu_height as u16),
+                Constraint::Length(layout.status_lines.len() as u16),
             ])
             .areas(frame.area());
-            let offset = dynamic.len() - usize::from(content.height).min(dynamic.len());
-            frame.render_widget(Paragraph::new(dynamic[offset..].to_vec()), content);
-            let offset = input.len() - usize::from(prompt.height).min(input.len());
-            if (self.accepting_input || !self.prompt.is_empty())
-                && self.image_menu.is_none()
-                && !self.queue_open
-                && prompt.width > 0
-                && prompt.height > 0
-            {
-                let x = input
+            let offset =
+                layout.dynamic.len() - usize::from(content.height).min(layout.dynamic.len());
+            frame.render_widget(Paragraph::new(layout.dynamic[offset..].to_vec()), content);
+            let offset = layout.input.len() - usize::from(prompt.height).min(layout.input.len());
+            if show_input && prompt.width > 0 && prompt.height > 0 {
+                let x = layout
+                    .input
                     .last()
                     .map_or(0, Line::width)
                     .min(usize::from(prompt.width - 1));
-                let y = (input.len() - offset - 1) as u16;
+                let y = (layout.input.len() - offset - 1) as u16;
                 frame.set_cursor_position((prompt.x + x as u16, prompt.y + y));
             }
-            frame.render_widget(Paragraph::new(input[offset..].to_vec()), prompt);
-            frame.render_widget(Paragraph::new(menu), dropdown);
-            frame.render_widget(Paragraph::new(status_lines), status);
+            frame.render_widget(Paragraph::new(layout.input[offset..].to_vec()), prompt);
+            frame.render_widget(Paragraph::new(layout.menu), dropdown);
+            frame.render_widget(Paragraph::new(layout.status_lines), status);
         })?;
+        self.last_draw = Instant::now();
         Ok(())
     }
 
@@ -588,14 +621,21 @@ impl Tui {
         if self.terminal.is_none() {
             return Ok(rx.recv().ok());
         }
+        let frame = Duration::from_millis(50);
         loop {
             if let TuiKey::Interrupt = self.poll_keys()? {
                 return Err(io::Error::from(io::ErrorKind::Interrupted).into());
             }
-            match rx.recv_timeout(Duration::from_millis(50)) {
+            if self.last_draw.elapsed() >= frame {
+                self.draw()?;
+            }
+            let timeout = frame
+                .checked_sub(self.last_draw.elapsed())
+                .unwrap_or(Duration::ZERO);
+            match rx.recv_timeout(timeout) {
                 Ok(value) => return Ok(Some(value)),
                 Err(RecvTimeoutError::Disconnected) => return Ok(None),
-                Err(RecvTimeoutError::Timeout) => self.draw()?,
+                Err(RecvTimeoutError::Timeout) => {}
             }
         }
     }
@@ -653,29 +693,39 @@ impl Tui {
         if self.terminal.is_none() {
             return Ok(());
         }
-        io::stdout().sync_update(|_| {
+        let width = {
             let terminal = self.terminal.as_mut().unwrap();
             terminal.autoresize()?;
-            if let Some(calls) = self.tool_calls.take() {
+            terminal.size()?.width
+        };
+        let calls = self.tool_calls.take();
+        let mut completed = Vec::new();
+        for part in text.split_inclusive('\n') {
+            if let Some(line) = part.strip_suffix('\n') {
+                self.buffer.push_str(line);
+                let lines = wrap_lines(
+                    &self.buffer,
+                    width,
+                    self.style,
+                    (self.mode == Mode::Content).then_some(&mut self.code_delimiter),
+                );
+                completed.push(lines);
+                self.buffer.clear();
+            } else {
+                self.buffer.push_str(part);
+            }
+        }
+        self.prepare_terminal()?;
+        io::stdout().sync_update(|_| {
+            let terminal = self.terminal.as_mut().unwrap();
+            if let Some(calls) = calls {
                 terminal.insert_before(1, |buf| calls.summary.render(buf.area, buf))?;
             }
-            for part in text.split_inclusive('\n') {
-                if let Some(line) = part.strip_suffix('\n') {
-                    self.buffer.push_str(line);
-                    let lines = wrap_lines(
-                        &self.buffer,
-                        terminal.size()?.width,
-                        self.style,
-                        (self.mode == Mode::Content).then_some(&mut self.code_delimiter),
-                    );
-                    for chunk in lines.chunks(usize::from(u16::MAX)) {
-                        terminal.insert_before(chunk.len() as u16, |buf| {
-                            Paragraph::new(chunk.to_vec()).render(buf.area, buf);
-                        })?;
-                    }
-                    self.buffer.clear();
-                } else {
-                    self.buffer.push_str(part);
+            for lines in completed {
+                for chunk in lines.chunks(usize::from(u16::MAX)) {
+                    terminal.insert_before(chunk.len() as u16, |buf| {
+                        Paragraph::new(chunk.to_vec()).render(buf.area, buf);
+                    })?;
                 }
             }
             self.draw_inner()

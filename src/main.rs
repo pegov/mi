@@ -138,8 +138,10 @@ fn run_chat(
     let mut show_tool_output = opts.show_tool_output;
 
     let mut session = if let Some(credits_gateway) = credits_gateway {
-        let credits = credits::get_credits(credits_gateway)?;
-        credits::Session::from(&credits)
+        match credits::get_credits(credits_gateway) {
+            Ok(credits) => credits::Session::from(&credits),
+            Err(_) => credits::Session::default(),
+        }
     } else {
         credits::Session::default()
     };
@@ -851,12 +853,7 @@ fn run_chat(
                     streamed_text = text;
                 }
                 if let Some(credits_gateway) = credits_gateway {
-                    let gateway = credits_gateway.to_owned();
-                    match tui.run(move |_| credits::get_credits(&gateway)) {
-                        Ok(Ok(credits)) => session.update(&credits),
-                        Err(error) if is_interrupted(&error) => tui.queue_paused = true,
-                        _ => {}
-                    }
+                    session.fetch_credits(credits_gateway);
                 }
 
                 status!();

@@ -30,6 +30,7 @@ pub struct Session {
     pub active_context_tokens: u64,
     pub context_ratio: f64,
     pub pending_summaries: Vec<std::sync::mpsc::Receiver<crate::compaction::SummaryOutcome>>,
+    pub pending_credits: Vec<std::sync::mpsc::Receiver<anyhow::Result<Credits>>>,
 }
 
 impl Session {
@@ -44,6 +45,7 @@ impl Session {
             active_context_tokens: 0,
             context_ratio: 1.0,
             pending_summaries: vec![],
+            pending_credits: vec![],
         }
     }
 
@@ -62,6 +64,27 @@ impl Session {
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
         }
+        for index in (0..self.pending_credits.len()).rev() {
+            match self.pending_credits[index].try_recv() {
+                Ok(Ok(credits)) => {
+                    self.pending_credits.swap_remove(index);
+                    self.update(&credits);
+                }
+                Ok(Err(_)) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.pending_credits.swap_remove(index);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+    }
+
+    pub fn fetch_credits(&mut self, gateway: &str) {
+        let gateway = gateway.to_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(get_credits(&gateway));
+        });
+        self.pending_credits.push(rx);
     }
 
     pub fn estimate_context(&self, tokens: u64) -> u64 {
@@ -132,7 +155,9 @@ impl Credits {
 }
 
 pub fn get_credits(url: &str) -> anyhow::Result<Credits> {
-    let client = reqwest::blocking::Client::new();
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()?;
     let response: CreditsResponse = client.get(url).send()?.error_for_status()?.json()?;
     match response {
         CreditsResponse::OpenRouter { data } => Ok(Credits::new(

@@ -196,22 +196,10 @@ pub fn compact(
         Ok(CompactionOutcome::Compacted { before, after })
     })();
     session.collect_summary_usage();
-    let mut credits_interrupted = false;
     if session.pending_summaries.is_empty()
         && let Some(gateway) = credits_gateway
     {
-        let gateway = gateway.to_owned();
-        match tui.run(move |_| credits::get_credits(&gateway)) {
-            Ok(Ok(credits)) => session.update(&credits),
-            Err(error) if is_interrupted(&error) => {
-                credits_interrupted = true;
-                tui.queue_paused = true;
-            }
-            _ => {}
-        }
-    }
-    if credits_interrupted {
-        return Ok(CompactionOutcome::Cancelled);
+        session.fetch_credits(gateway);
     }
     result
 }
