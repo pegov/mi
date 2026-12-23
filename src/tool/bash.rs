@@ -67,7 +67,7 @@ impl Tool for BashTool {
                         },
                         "timeout": {
                             "type": "integer",
-                            "description": "Timeout in seconds in range 1..360. Defaults to 120. Command is killed when it exceeds the timeout"
+                            "description": "Timeout in seconds in range 1..900. Defaults to 120. Command is killed when it exceeds the timeout"
                         }
                     },
                     "required": ["command"]
@@ -87,8 +87,8 @@ impl Tool for BashTool {
     ) -> anyhow::Result<FunctionOutput> {
         let args: BashToolArgs = serde_json::from_str(args)?;
         let timeout = args.timeout.unwrap_or(120);
-        if !(1..=360).contains(&timeout) {
-            anyhow::bail!("timeout must be in range 1..360, got {timeout}");
+        if !(1..=900).contains(&timeout) {
+            anyhow::bail!("timeout must be in range 1..900, got {timeout}");
         }
         let mut cmd = Command::new("timeout");
         cmd.arg("-s").arg("KILL");
