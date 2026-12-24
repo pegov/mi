@@ -166,7 +166,21 @@ pub fn prepare_protected(
         }
     };
 
-    let cut = cut.min(cut_limit).min(protect_from.unwrap_or(usize::MAX));
+    let limit = cut_limit.min(protect_from.unwrap_or(usize::MAX));
+    let mut cut = cut.min(limit);
+    if cut <= first_kept_prev {
+        cut = active
+            .iter()
+            .copied()
+            .find(|&index| index > first_kept_prev && index <= limit && is_user(index))
+            .or_else(|| {
+                active
+                    .iter()
+                    .copied()
+                    .find(|&index| index > first_kept_prev && index <= limit && is_assistant(index))
+            })
+            .unwrap_or(limit);
+    }
     if cut <= first_kept_prev || cut > session.messages.len() {
         return None;
     }
