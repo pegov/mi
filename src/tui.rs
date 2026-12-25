@@ -528,6 +528,15 @@ impl Tui {
                     self.queue_prompt(true);
                 }
             }
+            (KeyCode::Char('u'), modifiers) if modifiers.contains(KeyModifiers::CONTROL) => {
+                self.unmerge_tools = !self.unmerge_tools;
+
+                if !self.buffer.is_empty() {
+                    self.write("\n")?;
+                }
+
+                self.write(&format!("unmerge-tools: {}\n", self.unmerge_tools))?;
+            }
             (KeyCode::Enter, modifiers) if modifiers.contains(KeyModifiers::SHIFT) => {
                 self.prompt.push('\n');
             }

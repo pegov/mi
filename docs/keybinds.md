@@ -45,3 +45,4 @@
 | `Ctrl+C` | Interrupt the running response and pause queued prompts |
 | `Ctrl+Q` | Queue the typed prompt for the next turn, or open the queue menu when the prompt is empty |
 | `Ctrl+T` | Steer the running response with the typed prompt |
+| `Ctrl+U` | Toggle separate tool calls (`/unmt`) |
