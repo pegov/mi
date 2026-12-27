@@ -16,6 +16,8 @@ mod compaction;
 mod copy;
 mod credits;
 mod event;
+mod fs;
+mod fs_watcher;
 mod image;
 mod jev;
 mod log;
@@ -33,6 +35,7 @@ use crate::{
     cmd::{Cli, OpenCodeReasoning, OpenRouterModel, OpenRouterReasoning},
     compact::{CompactionOutcome, auto_compact, compact, is_interrupted, report_compaction},
     event::{HandleEventsAction, handle_events},
+    fs_watcher::FsWatcher,
     mcp::{echo_server::echo_mcp_server, http_server::mcp_http_server, sync::SyncMcpClient},
     model::{DeepSeekModelInfo, LlamaProps, OpenCodeModelInfo, get_model_info},
     printer::Cursor,
@@ -314,6 +317,7 @@ fn run_chat(
     }
 
     let mut prompt_history = Vec::new();
+    let mut fs_watcher = FsWatcher::new(std::env::current_dir()?);
 
     let mut chat = chat::Chat::new(
         opts.model.unwrap_or(model.model()),
@@ -523,8 +527,23 @@ fn run_chat(
             }
             continue;
         }
+        if !literal {
+            let report = match word {
+                "/fs-changes-short" => Some(fs_watcher.handle_short()),
+                "/fs-changes-full" => Some(fs_watcher.handle_full()),
+                _ => None,
+            };
+            if let Some(report) = report {
+                tui.write_lines(report)?;
+                if oneshot.is_some() {
+                    break;
+                }
+                continue;
+            }
+        }
         if !literal && user_prompt.trim() == "/new" {
             chat.start_new_session(&system_prompt);
+            fs_watcher.reset();
             if opts.opencode {
                 chat.session.opencode_session = Some(uuid::Uuid::new_v4().to_string());
             }
@@ -1019,6 +1038,7 @@ fn run_chat(
         })();
         tui.query_started = None;
         let query_elapsed = query_started.elapsed();
+        fs_watcher.save();
 
         let mut session_trimmed = false;
         let mut restored_prompt = false;
@@ -1128,6 +1148,8 @@ fn run_chat(
             break;
         }
     }
+
+    fs_watcher.save();
 
     if oneshot.is_some() {
         if let Some(content) =

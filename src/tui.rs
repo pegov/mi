@@ -126,6 +126,36 @@ pub fn format_elapsed(elapsed: Duration) -> String {
     }
 }
 
+fn wrap_styled(chars: impl IntoIterator<Item = (char, Style)>, width: u16) -> Vec<Line<'static>> {
+    let width = usize::from(width.max(1));
+    let mut lines = Vec::new();
+    let mut buffer = Vec::new();
+    let mut used = 0;
+
+    for (c, style) in chars {
+        if c.is_control() && c != '\t' {
+            continue;
+        }
+        let text = if c == '\t' {
+            " ".repeat(8 - used % 8)
+        } else {
+            c.to_string()
+        };
+
+        for c in text.chars() {
+            let size = Span::raw(c.to_string()).width();
+            if used + size > width && !buffer.is_empty() {
+                lines.push(Line::from(std::mem::take(&mut buffer)));
+                used = 0;
+            }
+            buffer.push(Span::styled(c.to_string(), style));
+            used += size;
+        }
+    }
+    lines.push(Line::from(buffer));
+    lines
+}
+
 fn wrap_lines(
     text: &str,
     width: u16,
@@ -134,7 +164,6 @@ fn wrap_lines(
 ) -> Vec<Line<'static>> {
     let highlight = code_delimiter.is_some();
     let mut delimiter = code_delimiter.as_deref().copied().unwrap_or(0);
-    let width = usize::from(width.max(1));
     let mut lines = Vec::new();
     for line in text.split('\n') {
         if highlight {
@@ -145,8 +174,7 @@ fn wrap_lines(
                 continue;
             }
         }
-        let mut buffer = Vec::new();
-        let mut used = 0;
+        let mut chars = Vec::new();
         let mut ticks_left = 0;
         for (index, c) in line.char_indices() {
             let mut char_style = style;
@@ -170,25 +198,9 @@ fn wrap_lines(
                     char_style = style.fg(Color::Rgb(255, 165, 0));
                 }
             }
-            if c.is_control() && c != '\t' {
-                continue;
-            }
-            let text = if c == '\t' {
-                " ".repeat(8 - used % 8)
-            } else {
-                c.to_string()
-            };
-            for c in text.chars() {
-                let size = Span::raw(c.to_string()).width();
-                if used + size > width && !buffer.is_empty() {
-                    lines.push(Line::from(std::mem::take(&mut buffer)));
-                    used = 0;
-                }
-                buffer.push(Span::styled(c.to_string(), char_style));
-                used += size;
-            }
+            chars.push((c, char_style));
         }
-        lines.push(Line::from(buffer));
+        lines.extend(wrap_styled(chars, width));
     }
     if let Some(code_delimiter) = code_delimiter {
         *code_delimiter = delimiter;
@@ -243,6 +255,8 @@ impl Tui {
                 ("/show-reasoning", "Toggle reasoning output (/sr)"),
                 ("/show-tool-output", "Toggle tool output (/sto)"),
                 ("/unmerge-tools", "Toggle separate tool calls (/unmt)"),
+                ("/fs-changes-short", "List changed files as a tree"),
+                ("/fs-changes-full", "List changed files with diffs"),
             ]
             .into_iter()
             .map(|(name, description)| (name.to_owned(), description.to_owned()))
@@ -724,6 +738,43 @@ impl Tui {
                 self.buffer.push_str(part);
             }
         }
+        self.render_lines(calls, completed)
+    }
+
+    pub fn write_lines(&mut self, lines: Vec<Line<'static>>) -> anyhow::Result<()> {
+        if self.terminal.is_none() {
+            return Ok(());
+        }
+        self.finish()?;
+        let width = {
+            let terminal = self.terminal.as_mut().unwrap();
+            terminal.autoresize()?;
+            terminal.size()?.width
+        };
+        let calls = self.tool_calls.take();
+        let completed = lines
+            .into_iter()
+            .map(|line| {
+                wrap_styled(
+                    line.spans.into_iter().flat_map(|span| {
+                        let style = span.style;
+                        span.content
+                            .chars()
+                            .map(move |c| (c, style))
+                            .collect::<Vec<_>>()
+                    }),
+                    width,
+                )
+            })
+            .collect::<Vec<_>>();
+        self.render_lines(calls, completed)
+    }
+
+    fn render_lines(
+        &mut self,
+        calls: Option<ToolCalls>,
+        completed: Vec<Vec<Line<'static>>>,
+    ) -> anyhow::Result<()> {
         self.prepare_terminal()?;
         io::stdout().sync_update(|_| {
             let terminal = self.terminal.as_mut().unwrap();
