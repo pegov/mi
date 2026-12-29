@@ -130,6 +130,8 @@ pub fn format_elapsed(elapsed: Duration) -> String {
     }
 }
 
+const COLOR_BACKTICK: Color = Color::Rgb(255, 165, 0);
+
 fn wrap_styled(chars: impl IntoIterator<Item = (char, Style)>, width: u16) -> Vec<Line<'static>> {
     let width = usize::from(width.max(1));
     let mut lines = Vec::new();
@@ -180,7 +182,9 @@ fn wrap_lines(
         }
         let mut chars = Vec::new();
         let mut ticks_left = 0;
-        for (index, c) in line.char_indices() {
+        let mut emphasized = false;
+        let mut indices = line.char_indices().peekable();
+        while let Some((index, c)) = indices.next() {
             let mut char_style = style;
             if highlight {
                 if c == '`' && delimiter < 3 {
@@ -196,10 +200,16 @@ fn wrap_lines(
                         continue;
                     }
                     if delimiter != 0 {
-                        char_style = style.fg(Color::Rgb(255, 165, 0));
+                        char_style = style.fg(COLOR_BACKTICK);
                     }
+                } else if c == '*' && delimiter == 0 && line[index..].starts_with("**") {
+                    emphasized = !emphasized;
+                    indices.next();
+                    continue;
                 } else if delimiter != 0 {
-                    char_style = style.fg(Color::Rgb(255, 165, 0));
+                    char_style = style.fg(COLOR_BACKTICK);
+                } else if emphasized {
+                    char_style = style.fg(Color::Magenta);
                 }
             }
             chars.push((c, char_style));
