@@ -623,6 +623,7 @@ fn run_chat(
         tui.query_tokens = 0;
         tui.query_chars = 0;
         tui.generation_time = Duration::ZERO;
+        tui.tool_time = Duration::ZERO;
         tui.generation_started = None;
         let generation = (|| -> anyhow::Result<()> {
             let mut recovery_used = false;
@@ -938,6 +939,7 @@ fn run_chat(
                         .then(|| (Arc::clone(&codemode), chat.session.codemode_store.clone()));
                     if code_call.is_some() || tool_impl.is_some() {
                         let arguments = tool_call.arguments().to_owned();
+                        let tool_started = Instant::now();
                         let (result, store) = tui
                             .run(move |cancelled| {
                                 if let Some((codemode, store)) = code_call {
@@ -955,6 +957,7 @@ fn run_chat(
                                     None,
                                 )
                             });
+                        tui.tool_time += tool_started.elapsed();
                         if let Some(store) = store {
                             chat.session.codemode_store = store;
                         }
@@ -1135,13 +1138,19 @@ fn run_chat(
         }
         tui.activity = None;
         if request_sent {
+            let tool_pct = if query_elapsed.is_zero() {
+                0
+            } else {
+                (tui.tool_time.as_secs_f64() / query_elapsed.as_secs_f64() * 100.0).round() as u64
+            };
             tui.write_faint(&format!(
-                "[QUERY] {} | {}\n",
+                "[QUERY] {} | {} | tools {} ({tool_pct}%)\n",
                 format_elapsed(query_elapsed),
                 format_tps(
                     tui.query_tokens.max(tui.query_chars / 3),
                     tui.generation_time
-                )
+                ),
+                format_elapsed(tui.tool_time),
             ))?;
         }
         if oneshot.is_some() {

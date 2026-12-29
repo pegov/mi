@@ -45,6 +45,7 @@ pub struct Tui {
     pub query_tokens: u64,
     pub query_chars: u64,
     pub generation_time: Duration,
+    pub tool_time: Duration,
     pub generation_started: Option<Instant>,
     pub status: String,
     pub accepting_input: bool,
@@ -121,8 +122,10 @@ pub fn format_elapsed(elapsed: Duration) -> String {
         format!("{hours}h {minutes:02}m {seconds:02}s")
     } else if minutes > 0 {
         format!("{minutes}m {seconds:02}s")
+    } else if secs < 2 {
+        format!("{:.2}s", elapsed.as_secs_f64())
     } else {
-        format!("{seconds}s")
+        format!("{:.1}s", elapsed.as_secs_f64())
     }
 }
 
@@ -243,6 +246,7 @@ impl Tui {
             query_tokens: 0,
             query_chars: 0,
             generation_time: Duration::ZERO,
+            tool_time: Duration::ZERO,
             generation_started: None,
             status,
             accepting_input: false,
