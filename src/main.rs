@@ -624,6 +624,7 @@ fn run_chat(
         tui.query_chars = 0;
         tui.generation_time = Duration::ZERO;
         tui.tool_time = Duration::ZERO;
+        tui.wait_time = Duration::ZERO;
         tui.generation_started = None;
         let generation = (|| -> anyhow::Result<()> {
             let mut recovery_used = false;
@@ -681,6 +682,7 @@ fn run_chat(
                     .json(&payload)
                     .build()?;
                 request_sent = true;
+                let request_started = Instant::now();
                 let thread_client = client.clone();
                 let (tx, rx) = mpsc::channel();
                 thread::spawn(move || {
@@ -823,7 +825,10 @@ fn run_chat(
                     }
                 }
                 if let Some(started) = tui.generation_started.take() {
+                    tui.wait_time += started.duration_since(request_started);
                     tui.generation_time += started.elapsed();
+                } else {
+                    tui.wait_time += request_started.elapsed();
                 }
 
                 if let Some(usage) = reported_usage {
@@ -1138,19 +1143,26 @@ fn run_chat(
         }
         tui.activity = None;
         if request_sent {
-            let tool_pct = if query_elapsed.is_zero() {
-                0
-            } else {
-                (tui.tool_time.as_secs_f64() / query_elapsed.as_secs_f64() * 100.0).round() as u64
+            let pct = |elapsed: Duration| {
+                if query_elapsed.is_zero() {
+                    0
+                } else {
+                    (elapsed.as_secs_f64() / query_elapsed.as_secs_f64() * 100.0).round() as u64
+                }
             };
             tui.write_faint(&format!(
-                "[QUERY] {} | {} | tools {} ({tool_pct}%)\n",
+                "[QUERY] {} | {} | generating {} ({}%) | tools {} ({}%) | waiting {} ({}%)\n",
                 format_elapsed(query_elapsed),
                 format_tps(
                     tui.query_tokens.max(tui.query_chars / 3),
                     tui.generation_time
                 ),
+                format_elapsed(tui.generation_time),
+                pct(tui.generation_time),
                 format_elapsed(tui.tool_time),
+                pct(tui.tool_time),
+                format_elapsed(tui.wait_time),
+                pct(tui.wait_time),
             ))?;
         }
         if oneshot.is_some() {
