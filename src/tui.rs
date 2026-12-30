@@ -31,6 +31,21 @@ use crate::{
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+pub const CMD_MODEL: &str = "/model";
+pub const CMD_MODEL_ALIAS: &str = "/m";
+pub const CMD_REASONING: &str = "/reasoning";
+pub const CMD_REASONING_ALIAS: &str = "/r";
+pub const CMD_NEW: &str = "/new";
+pub const CMD_COMPACT: &str = "/compact";
+pub const CMD_SHOW_REASONING: &str = "/show-reasoning";
+pub const CMD_SHOW_REASONING_ALIAS: &str = "/sr";
+pub const CMD_SHOW_TOOL_OUTPUT: &str = "/show-tool-output";
+pub const CMD_SHOW_TOOL_OUTPUT_ALIAS: &str = "/sto";
+pub const CMD_UNMERGE_TOOLS: &str = "/unmerge-tools";
+pub const CMD_UNMERGE_TOOLS_ALIAS: &str = "/unmt";
+pub const CMD_FS_CHANGES_SHORT: &str = "/fs-changes-short";
+pub const CMD_FS_CHANGES_FULL: &str = "/fs-changes-full";
+
 pub struct Tui {
     pub terminal: Option<DefaultTerminal>,
     pub prompt: String,
@@ -264,15 +279,15 @@ impl Tui {
             accepting_input: false,
             activity: None,
             commands: [
-                ("/model", "Change model (/m)"),
-                ("/reasoning", "Change reasoning level (/r)"),
-                ("/new", "Start a new session"),
-                ("/compact", "Compact conversation context"),
-                ("/show-reasoning", "Toggle reasoning output (/sr)"),
-                ("/show-tool-output", "Toggle tool output (/sto)"),
-                ("/unmerge-tools", "Toggle separate tool calls (/unmt)"),
-                ("/fs-changes-short", "List changed files as a tree"),
-                ("/fs-changes-full", "List changed files with diffs"),
+                (CMD_MODEL, "Change model (/m)"),
+                (CMD_REASONING, "Change reasoning level (/r)"),
+                (CMD_NEW, "Start a new session"),
+                (CMD_COMPACT, "Compact conversation context"),
+                (CMD_SHOW_REASONING, "Toggle reasoning output (/sr)"),
+                (CMD_SHOW_TOOL_OUTPUT, "Toggle tool output (/sto)"),
+                (CMD_UNMERGE_TOOLS, "Toggle separate tool calls (/unmt)"),
+                (CMD_FS_CHANGES_SHORT, "List changed files as a tree"),
+                (CMD_FS_CHANGES_FULL, "List changed files with diffs"),
             ]
             .into_iter()
             .map(|(name, description)| (name.to_owned(), description.to_owned()))
@@ -308,19 +323,23 @@ impl Tui {
             }
             let prefix = arg.to_ascii_lowercase();
             return match command {
-                "/model" | "/m" if self.model_switching => OpenRouterModel::value_variants()
-                    .iter()
-                    .filter(|model| !matches!(model, OpenRouterModel::None))
-                    .filter(|model| model.as_str().starts_with(&prefix))
-                    .map(|model| (model.as_str(), model.model()))
-                    .collect(),
-                "/reasoning" | "/r" if self.opencode => OpenCodeReasoning::value_variants()
-                    .iter()
-                    .map(OpenCodeReasoning::as_str)
-                    .filter(|name| name.starts_with(&prefix))
-                    .map(|name| (name, ""))
-                    .collect(),
-                "/reasoning" | "/r" => OpenRouterReasoning::value_variants()
+                CMD_MODEL | CMD_MODEL_ALIAS if self.model_switching => {
+                    OpenRouterModel::value_variants()
+                        .iter()
+                        .filter(|model| !matches!(model, OpenRouterModel::None))
+                        .filter(|model| model.as_str().starts_with(&prefix))
+                        .map(|model| (model.as_str(), model.model()))
+                        .collect()
+                }
+                CMD_REASONING | CMD_REASONING_ALIAS if self.opencode => {
+                    OpenCodeReasoning::value_variants()
+                        .iter()
+                        .map(OpenCodeReasoning::as_str)
+                        .filter(|name| name.starts_with(&prefix))
+                        .map(|name| (name, ""))
+                        .collect()
+                }
+                CMD_REASONING | CMD_REASONING_ALIAS => OpenRouterReasoning::value_variants()
                     .iter()
                     .map(OpenRouterReasoning::as_str)
                     .filter(|name| name.starts_with(&prefix))

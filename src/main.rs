@@ -43,7 +43,12 @@ use crate::{
     responses::{Event, FunctionOutput, ItemKind, Response, Status},
     skill::{apply_skill, parse_skills},
     tool::{CodeMode, make_tools},
-    tui::{QueuedPrompt, Tui, TuiKey, format_elapsed, format_tps},
+    tui::{
+        CMD_COMPACT, CMD_FS_CHANGES_FULL, CMD_FS_CHANGES_SHORT, CMD_MODEL, CMD_MODEL_ALIAS,
+        CMD_NEW, CMD_REASONING, CMD_REASONING_ALIAS, CMD_SHOW_REASONING, CMD_SHOW_REASONING_ALIAS,
+        CMD_SHOW_TOOL_OUTPUT, CMD_SHOW_TOOL_OUTPUT_ALIAS, CMD_UNMERGE_TOOLS,
+        CMD_UNMERGE_TOOLS_ALIAS, QueuedPrompt, Tui, TuiKey, format_elapsed, format_tps,
+    },
     xdg::{CompactionConfig, parse_config},
 };
 
@@ -66,10 +71,12 @@ struct ChatOptions {
 
 fn compact_instructions(prompt: &str) -> Option<&str> {
     let prompt = prompt.trim();
-    if prompt == "/compact" {
+    if prompt == CMD_COMPACT {
         return Some("");
     }
-    prompt.strip_prefix("/compact ")
+    prompt
+        .strip_prefix(CMD_COMPACT)
+        .and_then(|rest| rest.strip_prefix(' '))
 }
 
 fn update_status(
@@ -429,7 +436,7 @@ fn run_chat(
             .split_once(char::is_whitespace)
             .unwrap_or((prompt, ""));
         let arg = arg.trim();
-        if !literal && matches!(word, "/model" | "/m") {
+        if !literal && matches!(word, CMD_MODEL | CMD_MODEL_ALIAS) {
             if let Some(model) = opts.model {
                 tui.write(&format!("Model is fixed to {model}.\n"))?;
                 if oneshot.is_some() {
@@ -483,7 +490,7 @@ fn run_chat(
             }
             continue;
         }
-        if !literal && matches!(word, "/reasoning" | "/r") {
+        if !literal && matches!(word, CMD_REASONING | CMD_REASONING_ALIAS) {
             let reasoning = if opts.opencode {
                 OpenCodeReasoning::from_str(arg, true).map(|level| level.as_str())
             } else {
@@ -503,7 +510,7 @@ fn run_chat(
             }
             continue;
         }
-        if !literal && matches!(word, "/show-reasoning" | "/sr") {
+        if !literal && matches!(word, CMD_SHOW_REASONING | CMD_SHOW_REASONING_ALIAS) {
             show_reasoning = !show_reasoning;
             tui.write(&format!("show-reasoning: {show_reasoning}\n"))?;
             if oneshot.is_some() {
@@ -511,7 +518,7 @@ fn run_chat(
             }
             continue;
         }
-        if !literal && matches!(word, "/show-tool-output" | "/sto") {
+        if !literal && matches!(word, CMD_SHOW_TOOL_OUTPUT | CMD_SHOW_TOOL_OUTPUT_ALIAS) {
             show_tool_output = !show_tool_output;
             tui.write(&format!("show-tool-output: {show_tool_output}\n"))?;
             if oneshot.is_some() {
@@ -519,7 +526,7 @@ fn run_chat(
             }
             continue;
         }
-        if !literal && matches!(word, "/unmerge-tools" | "/unmt") {
+        if !literal && matches!(word, CMD_UNMERGE_TOOLS | CMD_UNMERGE_TOOLS_ALIAS) {
             tui.unmerge_tools = !tui.unmerge_tools;
             tui.write(&format!("unmerge-tools: {}\n", tui.unmerge_tools))?;
             if oneshot.is_some() {
@@ -529,8 +536,8 @@ fn run_chat(
         }
         if !literal {
             let report = match word {
-                "/fs-changes-short" => Some(fs_watcher.handle_short()),
-                "/fs-changes-full" => Some(fs_watcher.handle_full()),
+                CMD_FS_CHANGES_SHORT => Some(fs_watcher.handle_short()),
+                CMD_FS_CHANGES_FULL => Some(fs_watcher.handle_full()),
                 _ => None,
             };
             if let Some(report) = report {
@@ -541,7 +548,7 @@ fn run_chat(
                 continue;
             }
         }
-        if !literal && user_prompt.trim() == "/new" {
+        if !literal && user_prompt.trim() == CMD_NEW {
             chat.start_new_session(&system_prompt);
             fs_watcher.reset();
             if opts.opencode {
