@@ -70,6 +70,7 @@ pub struct Tui {
     pub model_switching: bool,
     pub opencode: bool,
     pub unmerge_tools: bool,
+    pub last_tool_call: Option<(String, String)>,
     pub command_selection: usize,
     pub commands_dismissed: bool,
     started: Instant,
@@ -295,6 +296,7 @@ impl Tui {
             model_switching: false,
             opencode: false,
             unmerge_tools: false,
+            last_tool_call: None,
             command_selection: 0,
             commands_dismissed: false,
             started: Instant::now(),
@@ -578,13 +580,7 @@ impl Tui {
                 }
             }
             (KeyCode::Char('u'), modifiers) if modifiers.contains(KeyModifiers::CONTROL) => {
-                self.unmerge_tools = !self.unmerge_tools;
-
-                if !self.buffer.is_empty() {
-                    self.write("\n")?;
-                }
-
-                self.write(&format!("unmerge-tools: {}\n", self.unmerge_tools))?;
+                self.toggle_unmerge_tools()?;
             }
             (KeyCode::Enter, modifiers) if modifiers.contains(KeyModifiers::SHIFT) => {
                 self.prompt.push('\n');
@@ -744,6 +740,7 @@ impl Tui {
         });
         let result = self.recv(&rx);
         cancelled.store(true, Ordering::Relaxed);
+        self.last_tool_call = None;
         result?.ok_or_else(|| anyhow::anyhow!("worker disconnected"))
     }
 
@@ -871,7 +868,27 @@ impl Tui {
         }
     }
 
+    pub fn toggle_unmerge_tools(&mut self) -> anyhow::Result<()> {
+        self.unmerge_tools = !self.unmerge_tools;
+
+        if !self.buffer.is_empty() {
+            self.write("\n")?;
+        }
+
+        self.write(&format!("unmerge-tools: {}\n", self.unmerge_tools))?;
+
+        if self.unmerge_tools
+            && let Some((name, args)) = self.last_tool_call.clone()
+        {
+            self.tool(&name, &args)?;
+        }
+
+        Ok(())
+    }
+
     pub fn tool_call(&mut self, name: &str, args: &str) -> anyhow::Result<()> {
+        self.last_tool_call = Some((name.to_owned(), args.to_owned()));
+
         if self.unmerge_tools || self.terminal.is_none() {
             return self.tool(name, args);
         }

@@ -527,8 +527,7 @@ fn run_chat(
             continue;
         }
         if !literal && matches!(word, CMD_UNMERGE_TOOLS | CMD_UNMERGE_TOOLS_ALIAS) {
-            tui.unmerge_tools = !tui.unmerge_tools;
-            tui.write(&format!("unmerge-tools: {}\n", tui.unmerge_tools))?;
+            tui.toggle_unmerge_tools()?;
             if oneshot.is_some() {
                 break;
             }
@@ -982,6 +981,7 @@ fn run_chat(
                         }
                         tools.push(chat::Tool::new(tool_call.id().to_owned(), result));
                     } else {
+                        tui.last_tool_call = None;
                         tools.push(chat::Tool::new(
                             tool_call.id().to_owned(),
                             FunctionOutput::Text("Wrong tool name! Tool not found!".into()),

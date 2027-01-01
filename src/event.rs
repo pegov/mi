@@ -98,8 +98,7 @@ pub fn handle_events(
                     (KeyCode::Char('u'), modifiers)
                         if modifiers.contains(KeyModifiers::CONTROL) =>
                     {
-                        tui.unmerge_tools = !tui.unmerge_tools;
-                        tui.write(&format!("unmerge-tools: {}\n", tui.unmerge_tools))?;
+                        tui.toggle_unmerge_tools()?;
                     }
                     (KeyCode::Char(c @ ('q' | 't')), modifiers)
                         if modifiers.contains(KeyModifiers::CONTROL) =>
